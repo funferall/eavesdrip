@@ -16,6 +16,20 @@ def unique_rows(x):
     return s[mark], order[mark], inv, count
 
 
+def median(a):
+    """np.median of a finite 1-D array, without its per-call overhead.
+
+    np.median partitions, then averages the one or two central order statistics.
+    Sorting finds the same values. The mean starts its sum at +0.0, which turns
+    a -0.0 result into +0.0, so add 0.0 to stay bitwise identical."""
+    n = len(a)
+    if not n:
+        return np.median(a)
+    s = np.sort(a)
+    h = n // 2
+    return (s[h] if n % 2 else (s[h - 1] + s[h]) / 2) + 0.0
+
+
 def put_mesh(w, v, f):
     # Use the pinned writer only for headers, DBF, .shx offsets and finalization.
     # Numeric buffers encode the documented MultiPatch layout (shape type 31).

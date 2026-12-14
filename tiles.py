@@ -146,19 +146,28 @@ class Store:
         rows = []
         for r in range(j, J):
             a = self.P[self.index[r * self.nx + i] : self.index[r * self.nx + I]]
-            if roof:
-                a = a[a[:, 3] == 6, :2]
-            elif not facade:
-                a = a[(a[:, 3] == 2) | (a[:, 3] == 5) | (a[:, 3] == 6), :4]
             if not len(a):
                 continue
-            q = a.astype(float)
-            q[:, :2] = q[:, :2] * 0.001 + self.lo
-            if not roof:
-                q[:, 2] *= 0.001
-            good = (q[:, 0] >= x) & (q[:, 1] >= y) & (q[:, 0] <= X) & (q[:, 1] <= Y)
-            if good.any():
-                rows.append(q[good])
+            # Filter on a contiguous copy of the class column, then convert
+            # only the retained rows. Values are identical to a full conversion.
+            c = np.ascontiguousarray(a[:, 3])
+            if roof:
+                a = a[c == 6, :2]
+            elif not facade:
+                a = a[(c == 2) | (c == 5) | (c == 6), :4]
+            if not len(a):
+                continue
+            xy = a[:, :2] * 0.001 + self.lo
+            good = (xy[:, 0] >= x) & (xy[:, 1] >= y) & (xy[:, 0] <= X) & (xy[:, 1] <= Y)
+            if not good.any():
+                continue
+            if roof:
+                rows.append(xy[good])
+                continue
+            q = a[good].astype(float)
+            q[:, :2] = xy[good]
+            q[:, 2] *= 0.001
+            rows.append(q)
         return rows
 
 

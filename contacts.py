@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 from scipy.ndimage import maximum_filter1d
 from tiles import Mosaic, jsondump
 from roofs import reconstruct, fit, design, predict
+from fast import median
 
 
 def detect(p, q):
@@ -73,15 +74,13 @@ def detect(p, q):
             if chord.geom_type != "LineString" or chord.length < 4.5:
                 continue
             start, end = np.asarray(chord.coords)[[0, -1]]
-            if any(
-                min(
-                    np.linalg.norm(pair - [start, end], axis=1).max(),
-                    np.linalg.norm(pair - [end, start], axis=1).max(),
-                )
-                < 0.23
-                for pair in tested
-            ):
-                continue
+            if tested:
+                # Skip a chord within 23 cm of one already tested, either direction.
+                pairs = np.array(tested)
+                fwd = np.linalg.norm(pairs - np.array([start, end]), axis=2).max(1)
+                rev = np.linalg.norm(pairs - np.array([end, start]), axis=2).max(1)
+                if (np.minimum(fwd, rev) < 0.23).any():
+                    continue
             tested.append(np.array([start, end]))
             xy = q[:, :2] - start
             t = xy @ along
@@ -96,6 +95,11 @@ def detect(p, q):
             need = max(4, int(np.ceil(0.70 * nb)))
             if len(z) < need * 12:
                 continue
+            # Strips beside the line on each side. They do not depend on the bin.
+            strips = [
+                ((sign * across > 0.09) & (sign * across < 0.73), sign * across > 0.76)
+                for sign in (-1, 1)
+            ]
             for bin_id, h in enumerate(
                 np.linspace(0.5, nb - 0.5, nb) * chord.length / nb
             ):
@@ -103,17 +107,15 @@ def detect(p, q):
                     break
                 inbin = abs(t - h) < 0.50 * chord.length / nb
                 sides = []
-                for sign in (-1, 1):
-                    near = inbin & (sign * across > 0.09) & (sign * across < 0.73)
-                    outer = inbin & (sign * across > 0.76)
+                for close, far_side in strips:
+                    near = inbin & close
+                    outer = inbin & far_side
                     if near.sum() < 3 or outer.sum() < 3:
                         break
-                    inner = np.median(z[near])
-                    back = np.median(z[outer])
-                    if (
-                        abs(back - inner) > 0.85
-                        or np.median(abs(z[near] - inner)) > 0.29
-                    ):
+                    zn = z[near]
+                    inner = median(zn)
+                    back = median(z[outer])
+                    if abs(back - inner) > 0.85 or median(abs(zn - inner)) > 0.29:
                         break
                     sides.append((inner, back))
                 if len(sides) != 2:
