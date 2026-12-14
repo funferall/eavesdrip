@@ -9,7 +9,7 @@ import shapely as sh
 from partition import graph_plan
 
 
-def generate(old, new, cache, out):
+def generate(old, new, cache, out, arrange=False):
     def read(name):
         with (new / name).open() as f:
             return [r for r in csv.DictReader(f) if r.get("decision") == "accepted"]
@@ -30,6 +30,28 @@ def generate(old, new, cache, out):
             key=lambda i: float(i["flat_before"]) - float(i["flat_after"]),
         )[:8]
     )
+    if arrange:
+        options = read("arrangement_qa.csv")
+
+        def gain(r):
+            return float(r.get("crease_after") or 0) - float(
+                r.get("crease_before") or 0
+            )
+
+        def improvement(r):
+            return float(r["audit_old"]) - float(r["audit_new"])
+
+        rows = []
+        for group in [
+            sorted(options, key=gain, reverse=True)[:6],
+            [r for r in options if r["strategy"] == "full"][:4],
+            sorted([r for r in options if int(r["caps"])], key=gain, reverse=True)[:5],
+            sorted(options, key=improvement)[:3],
+            sorted(options, key=improvement, reverse=True)[:6],
+        ]:
+            for row in group:
+                if row not in rows:
+                    rows.append(row)
     if not rows:
         raise ValueError("No accepted candidates in this owner")
     ids = {r["PARENT_ID"] for r in rows}
@@ -57,6 +79,11 @@ def generate(old, new, cache, out):
 
         a, b = prior[key], current[key]
         part = target(b)
+        if arrange:
+            from check_roofs import aligned
+
+            r["prior_fraction"] = aligned(target(a))
+            r["final_fraction"] = aligned(part)
         xyz = np.array(part["xyz"])
         n = part["attributes"]["ROOF_N"]
         ix = np.array(part["faces"])
@@ -76,12 +103,45 @@ def generate(old, new, cache, out):
             span = 2 * np.linalg.norm(xyz - center, axis=1).max()
 
         def scene(o):
+            hidden = set()
+            if arrange:
+                from roof_lines import key as triangle_key, groups
+
+                for obj in o["pieces"]:
+                    attrs = obj["attributes"]
+                    count = attrs["ROOF_N"]
+                    if attrs["KIND"] == "RAISED":
+                        hidden.update(
+                            map(
+                                triangle_key,
+                                np.array(obj["xyz"])[
+                                    np.array(obj["faces"][count : 2 * count])
+                                ],
+                            )
+                        )
+
             def mesh(it):
+                edges = []
+                if arrange:
+                    v = np.array(it["xyz"])
+                    t = np.array(it["faces"][: it["attributes"]["ROOF_N"]])
+                    if hidden and it["attributes"]["KIND"] != "RAISED":
+                        t = t[[triangle_key(tri) not in hidden for tri in v[t]]]
+                    if len(t) > 1:
+                        _, lines = groups(v - center, t, min_area=1.0)
+                        edges = [
+                            (np.round(seg, 5).tolist(), kind)
+                            for seg, kind, *rest in lines
+                        ]
                 return dict(
                     v=np.round(np.array(it["xyz"]) - center, 5).tolist(),
                     f=it["faces"],
+                    lines=edges,
                     n=it["attributes"]["ROOF_N"],
-                    hot=bool(pid and it["attributes"]["PIECE_ID"] == pid),
+                    hot=bool(
+                        (pid and it["attributes"]["PIECE_ID"] == pid)
+                        or (arrange and it["attributes"]["KIND"] == "RAISED")
+                    ),
                 )
 
             return [mesh(it) for it in o["pieces"]]
@@ -122,6 +182,21 @@ def generate(old, new, cache, out):
             )
         )
     template = Path(__file__).with_name("review.html").read_text(encoding="utf8")
+    if arrange:
+        template = (
+            template.replace("Roof details in place", "Whole-roof plane fitting")
+            .replace(" / &nbsp; 05", " / &nbsp; 06")
+            .replace("Original  /  v4", "Prior roof  /  v5")
+            .replace("Regularized  /  v5", "Joint fit  /  v6")
+            .replace(
+                "The orange roof is the selected projection.",
+                "Orange highlights linked projections. The gallery includes both improved and worsened audit results.",
+            )
+            .replace(
+                "The audit points were excluded from fitting and selecting the replacement.",
+                "The survey informed the baseline and plane proposals. Audit points were reserved for scoring the later refits.",
+            )
+        )
     out.write_text(
         template.replace(
             "/*EXAMPLES*/", json.dumps(examples, separators=(",", ":"), allow_nan=False)
@@ -134,4 +209,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("old", "new", "cache", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--arrange", action="store_true")
     generate(**vars(parser.parse_args()))

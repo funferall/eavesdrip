@@ -58,7 +58,14 @@ def run():
         action="store_true",
         help="Test planar roofs and raised features. Implies --volumes",
     )
+    parser.add_argument(
+        "--arrange",
+        action="store_true",
+        help="Try joint roof planes on eligible parents. Includes --regularize.",
+    )
     opt = parser.parse_args()
+    if getattr(opt, "arrange", False):
+        opt.regularize = True
     if getattr(opt, "regularize", False):
         opt.volumes = True
     if (
@@ -95,6 +102,8 @@ def run():
             for n in [
                 "build",
                 "regularize",
+                "arrangement",
+                "share",
                 "fast",
                 "tiles",
                 "outlines",
@@ -159,9 +168,7 @@ def run():
         return
     # The same neighbourhood test as before: header boxes within the halo.
     needed = [
-        sorted(
-            int(i) for i in index.query(cores[j].envelope.buffer(opt.halo + 1))
-        )
+        sorted(int(i) for i in index.query(cores[j].envelope.buffer(opt.halo + 1)))
         for j in owners
     ]
     if opt.cache_tiles < max(map(len, needed)):

@@ -137,20 +137,26 @@ def schema(w):
 def divide(job):
     """Partition one parent and optionally regularize it. Any worker may run
     this. Returns the partition with the feature and roof QA rows it adds."""
-    obj, q, step, epsg, row, regularize = job
+    obj, q, step, epsg, row, regularize, whole_roof = job
     logs, planes = [], []
     parts, cuts, meta, v, f, diag = prepare(obj, q, step, epsg)
     meta.update(STATUS=row["status"], METHOD=row["method"])
+    trial = None
     if regularize:
         from regularize import improve
 
         old_hash = meta["SHELL_HASH"]
         v, f = improve(parts, q, meta, v, f, logs, planes)
+        if whole_roof:
+            from arrangement import arrange
+
+            v, f, trial = arrange(parts, q, meta, v, f, diag["prior_m3"])
+            diag["arranged"] = int(trial["decision"] == "accepted")
         diag["refined"] = int(meta["SHELL_HASH"] != old_hash)
         if diag["refined"]:
             diag["interfaces"] = (sum(len(it["f"]) for it in parts) - len(f)) // 2
         diag.update(delta_m3=meta["TOTAL_M3"] - diag["prior_m3"])
-    return parts, cuts, meta, v, f, diag, logs, planes
+    return parts, cuts, meta, v, f, diag, logs, planes, trial
 
 
 def check(job):
@@ -163,7 +169,9 @@ def check(job):
     return verify.audit(dest, set(), count_override=count, layer=name)
 
 
-def run(folders, cache, dest, regularize=False):
+def run(folders, cache, dest, regularize=False, whole_roof=False):
+    regularize = regularize or whole_roof
+    trials = []
     logs = []
     planes = []
 
@@ -237,14 +245,16 @@ def run(folders, cache, dest, regularize=False):
                     xy = np.array(obj["xyz"])[:, :2]
                     q = m.query(np.r_[xy.min(0), xy.max(0)])
                     local.append((uid, row))
-                    yield obj, q, steps.get(uid), epsg, row, regularize
+                    yield obj, q, steps.get(uid), epsg, row, regularize, whole_roof
 
             with (folder / "meshes.jsonl").open() as source:
                 # Buildings may be divided in other workers; results return in order.
-                for parts, cuts, meta, v, f, diag, found, fits in share.imap(
+                for parts, cuts, meta, v, f, diag, found, fits, trial in share.imap(
                     divide, pending(source)
                 ):
                     uid, row = local.popleft()
+                    if trial is not None:
+                        trials.append(trial)
                     logs.extend(found)
                     planes.extend(fits)
                     emit(parents, meta, v, f)
@@ -319,6 +329,9 @@ def run(folders, cache, dest, regularize=False):
             features=Counter(r["decision"] for r in logs),
             roofs=Counter(r["decision"] for r in planes),
         )
+    if whole_roof:
+        build.csvfile(dest / "arrangement_qa.csv", trials)
+        report["arrangement"] = Counter(i["decision"] for i in trials)
     if parent_rows:
         # Three independent read-back checks of the finished layers.
         checks = [
@@ -338,10 +351,12 @@ if __name__ == "__main__":
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--regularize", action="store_true")
+    p.add_argument("--arrange", action="store_true")
     args = p.parse_args()
     run(
         [a.parent for a in sorted(args.folder.rglob("summary.json"))],
         args.cache,
         args.out,
         args.regularize,
+        args.arrange,
     )

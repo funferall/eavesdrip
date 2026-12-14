@@ -5,8 +5,8 @@ from pathlib import Path
 import shapefile
 
 
-def run(folder):
-    dest = folder / "changes"
+def run(folder, arrange=False):
+    dest = folder / ("arranged" if arrange else "changes")
     if dest.with_suffix(".shp").exists():
         raise FileExistsError(dest)
 
@@ -18,6 +18,11 @@ def run(folder):
 
     main = edits("roof_qa.csv", "PARENT_ID")
     caps = edits("features_qa.csv", "PIECE_ID")
+    if arrange:
+        main = edits("arrangement_qa.csv", "PARENT_ID")
+        caps = {}
+        for row in main.values():
+            row["form"] = row["strategy"].upper()
     with shapefile.Reader(str(folder / "piece_plans")) as src, shapefile.Writer(
         str(dest), shapeType=5
     ) as w:
@@ -67,4 +72,5 @@ def run(folder):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("folder", type=Path)
-    run(p.parse_args().folder)
+    p.add_argument("--arrange", action="store_true")
+    run(**vars(p.parse_args()))

@@ -272,7 +272,13 @@ def process(meta, allmeta, args, xp):
     masked = {}
     errors = []
     seen = set()
-    opts = (xp.__name__, args.inset, args.mask_test, args.edge_test, args.repair_notches)
+    opts = (
+        xp.__name__,
+        args.inset,
+        args.mask_test,
+        args.edge_test,
+        args.repair_notches,
+    )
     local = deque()
 
     def pending():
@@ -399,6 +405,7 @@ def process(meta, allmeta, args, xp):
             args.cache,
             folder / "architecture",
             getattr(args, "regularize", False),
+            getattr(args, "arrange", False),
         )
     if getattr(args, "walls", False) and objects:
         from walls import run as audit_walls
@@ -478,7 +485,14 @@ def main():
         action="store_true",
         help="Test planar roofs and raised features. Implies --volumes",
     )
+    run.add_argument(
+        "--arrange",
+        action="store_true",
+        help="Try joint roof planes on eligible parents. Includes --regularize.",
+    )
     args = parser.parse_args()
+    if getattr(args, "arrange", False):
+        args.regularize = True
     if getattr(args, "regularize", False):
         args.volumes = True
     ctx = mp.get_context("spawn")

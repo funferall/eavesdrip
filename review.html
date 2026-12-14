@@ -5,7 +5,7 @@
 </style>
 <main><header><div><b>MASSACHUSETTS &nbsp; / &nbsp; CLASSIFIED LIDAR &nbsp; / &nbsp; 05</b><h1>Roof details in place</h1></div><small id="coords"></small></header>
 <nav><div class="bar"><button id="prev" aria-label="Previous">←</button><select id="select" aria-label="Example"></select><button id="next" aria-label="Next">→</button></div>
-<div class="bar"><label><input type="checkbox" id="mesh"> Triangle edges</label><label><input type="checkbox" id="returns"> Roof returns</label><button id="whole">Whole building</button><button id="top">Plan</button><button id="reset">Detail</button></div></nav>
+<div class="bar"><label><input type="checkbox" id="mesh"> Triangle edges</label><label><input type="checkbox" id="returns"> Roof returns</label><label id="foldlabel" hidden><input type="checkbox" id="folds" checked> Ridges &amp; valleys</label><button id="whole">Whole building</button><button id="top">Plan</button><button id="reset">Detail</button></div></nav>
 <div class="pair"><figure><canvas id="a"></canvas><figcaption><span id="aTitle"></span><small id="aN"></small></figcaption></figure><figure><canvas id="b"></canvas><figcaption><span id="bTitle"></span><small id="bN"></small></figcaption></figure></div>
 <div class="panel"><section><b id="tag"></b><h2 id="name"></h2><p id="note"></p></section><section><b>VERTICAL ERROR  /  AUDIT POINTS</b><h2 id="stat"></h2><p id="detail"></p></section></div>
 <footer>Drag either view to orbit both. Use the wheel to zoom or the arrows to browse. Gold dots show a sample of class 6 points through the model. The orange roof is the selected projection. Both views use the exported positions. No parcels or external roofprints were used. The volume refers to the space under the roof down to estimated grade. The audit points were excluded from fitting and selecting the replacement. The earlier model used all points. This measures agreement with the survey. Window openings, wall positions and building identity remain unverified.<p id="key"></p></footer></main>
@@ -15,11 +15,11 @@ const $=s=>document.getElementById(s),fmt=(x,d=1)=>Number(x).toFixed(d);
 let index=0,e,yaw,tilt,scale,span;
 
 let offset=[0,0,0];
-function form(r){return r.form?({GABLE:'Gabled projection',MONOPITCH:'Single-slope projection',LEVEL:'Near-level projection'})[r.form]:'Main roof'}
+function form(r){if(r.strategy)return r.strategy==="full"?"Whole roof":Number(r.caps)?"Host with projections":"Selective fit";return r.form?({GABLE:'Gabled projection',MONOPITCH:'Single-slope projection',LEVEL:'Near-level projection'})[r.form]:'Main roof'}
 D.forEach((o,i)=>$('select').add(new Option(String(i+1).padStart(2,'0')+'  /  '+form(o.r),i)));
 function load(i){
 index=(i+D.length)%D.length;e=D[index];$('select').value=index;
-let r=e.r;
+let r=e.r;$('foldlabel').hidden=!r.strategy;
 $('coords').textContent='EPSG '+e.epsg+'   /   '+e.center.slice(0,2).map(x=>fmt(x,1)).join('   ');
 $('aTitle').textContent='Original  /  v4';
 $('bTitle').textContent='Regularized  /  v5';
@@ -27,11 +27,15 @@ $('aN').textContent=r.old_n+' top triangles';$('bN').textContent=r.new_n+' top t
 $('tag').textContent='MODEL '+String(index+1).padStart(2,'0')+'   /   '+D.length;
 $('name').textContent=form(r);
 $('note').textContent=r.form?'Host pitch '+fmt(r.pitch_deg)+'°. '+(r.pitch_deg>15?'A dormer is a projection with its own roof, typically with a window in the front wall. This shape alone cannot confirm a dormer.':'The returns do not establish the purpose of this rooftop feature.'):'Roof area sharing a nearly coplanar edge rose from '+fmt(100*r.flat_before)+'% to '+fmt(100*r.flat_after)+'%.';
+if(r.strategy){
+$('note').textContent=r.strategy==='full'?'A common pitch connects the fitted planes. The spread in pitch across the main faces fell from '+fmt(r.pitch_spread_old,2)+'° to '+fmt(r.pitch_spread_new,2)+'°.':'Roof area sharing an edge with a face within 0.5° changed from '+fmt(r.prior_fraction*100)+'% to '+fmt(r.final_fraction*100)+'%. '+(Number(r.caps)?'Existing projection joins are preserved.':'Unsupported portions retain their local geometry.');
+$('note').textContent+=' Yellow lines mark ridges and purple lines mark valleys. The overlay shows through the model.';
+}
 $('stat').textContent=fmt(r.audit_old*100,1)+' → '+fmt(r.audit_new*100,1)+' cm';
 $('detail').textContent='Mean absolute height difference at '+r.audit+' class 6 points across the original '+(r.form?'projection.':'roof interior.')+' Parent volume changed from '+fmt(e.old,2)+' to '+fmt(e.new,2)+' m³.';
 $('key').textContent='Parent '+e.id+(r.PIECE_ID?'  /  Piece '+r.PIECE_ID:'');
 reset()}
-function reset(){offset=[0,0,0];yaw=e.yaw;tilt=.69;span=e.span;scale=1;render()}
+function reset(){offset=[0,0,0];yaw=e.yaw;tilt=.69;span=e.span;scale=e.r.strategy?1.25:1;render()}
 $('whole').onclick=()=>{offset=e.full;span=e.width;scale=1;render()};
 function draw(canvas,data){
 let ctx=canvas.getContext('2d'),d=Math.min(2,window.devicePixelRatio||1),w=canvas.width=Math.round(canvas.clientWidth*d),h=canvas.height=Math.round(canvas.clientHeight*d);
@@ -58,6 +62,14 @@ let pos=iy*w+ix,deep=z+c*first+q*second;if(deep<=depth[pos])continue;
 depth[pos]=deep;rgba[pos]=(first<p0||second<p1||third<p2)?edge:fill;
 }}}
 ctx.putImageData(img,0,0);
+if($('folds').checked){
+ ctx.lineCap='round';ctx.lineWidth=d*1.85;
+ for(const obj of data)for(const [seg,kind] of obj.lines||[]){
+   const [p,q]=seg.map(project);
+   ctx.strokeStyle=kind==='RIDGE'?'#fcea81':'#ac91ff';
+   ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(q[0],q[1]);ctx.stroke()
+ }
+}
 if($('returns').checked){ctx.fillStyle='#ffca5acd';for(let pt of e.pts){let [x,y]=project(pt);ctx.fillRect(x-d,y-d,2*d,2*d)}}
 }
 function render(){draw($('a'),e.left);draw($('b'),e.right)}
@@ -67,7 +79,7 @@ cv.onpointerdown=ev=>{drag=[ev.clientX,ev.clientY];cv.setPointerCapture(ev.point
 cv.onpointermove=ev=>{if(!drag)return;yaw+=(ev.clientX-drag[0])*.011;tilt=Math.max(-1.5,Math.min(1.571,tilt+(ev.clientY-drag[1])*.01));drag=[ev.clientX,ev.clientY];render()};
 cv.onpointercancel=cv.onpointerup=()=>drag=null;
 cv.onwheel=ev=>{ev.preventDefault();scale=Math.min(8,Math.max(.2,scale*Math.exp(-ev.deltaY*.001)));render()}}
-$('select').onchange=()=>load(+$('select').value);$('mesh').onchange=$('returns').onchange=render;
+$('select').onchange=()=>load(+$('select').value);$('folds').onchange=$('mesh').onchange=$('returns').onchange=render;
 $('prev').onclick=()=>load(index-1);$('next').onclick=()=>load(index+1);
 $('top').onclick=()=>{yaw=0;tilt=Math.PI/2;render()};$('reset').onclick=reset;
 window.onkeydown=evt=>{if(evt.target.tagName==='SELECT')return;if(evt.key=='ArrowRight')load(index+1);if(evt.key=='ArrowLeft')load(index-1)};
