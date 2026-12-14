@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Massachusetts · Architectural roof volumes</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f4ee;color:#122f39;font:15px/1.5 system-ui,sans-serif}main{max-width:1400px;margin:auto;padding:3vh 4vw}b,small{font:600 12px/1.5 monospace;letter-spacing:.08em}b{color:#127a76}h1{font:400 clamp(30px,4vw,49px)/1.05 Georgia,serif;margin:6px 0 18px}nav,.bar,header,.panel{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}nav{border-top:1px solid #c4d1cd;padding:15px 0}button,select{color:inherit;font:inherit;border:1px solid #a5b6b6;border-radius:6px;padding:6px 12px;background:#fff8;cursor:pointer}button:hover,button:focus{background:#d2ebe6}input{accent-color:#127a76}.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}figure{position:relative;margin:0;background:#102833;color:#ecf5f4;border-radius:8px;overflow:hidden}canvas{display:block;width:100%;height:clamp(310px,46vh,620px);touch-action:none;cursor:grab}figcaption{position:absolute;inset:12px 16px auto;pointer-events:none;display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:15px}figcaption small{color:#a8cdcf}.panel{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:3vw;margin-top:22px}h2{margin:0;font:normal 25px/1.2 Georgia,serif}p{margin:8px 0;color:#37525a}footer{border-top:1px solid #c4d1cd;margin-top:18px;padding:14px 0;color:#577075;font-size:13px}header small{color:#59727c}.bar{justify-content:flex-start}label{cursor:pointer}@media(max-width:740px){.pair,.panel{grid-template-columns:1fr}canvas{height:32vh;min-height:238px}main{padding:14px 3vw}button,select{font-size:13px;padding:5px 7px}figcaption{font-size:13px}nav{padding:10px 0}select{max-width:65vw}h1{margin-bottom:8px}}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}th,td{padding:7px;text-align:left;border-bottom:1px solid #cad4d2}th{font-size:12px}td span{width:12px;height:12px;display:inline-block;border-radius:3px;margin-right:6px}code{font-size:12px}td button{font-size:12px;padding:3px 6px}.table{overflow:auto}#status{font-size:15px}#explode{width:115px;vertical-align:middle}.lead{padding:17px 0 9px}figcaption{font-size:14px}canvas{height:clamp(290px,44vh,600px)}@media(max-width:740px){canvas{height:30vh}td,th{font-size:12px;padding:5px}#coords{font-size:11px}} </style>
+<main><header><div><b>MASSACHUSETTS &nbsp; / &nbsp; CLASSIFIED LIDAR &nbsp; + &nbsp; 04</b><h1>Architectural roof volumes</h1></div><small id="coords"></small></header>
+<nav><div class="bar"><button id="prev" aria-label="Previous">←</button><select id="select" aria-label="Example"></select><button id="next" aria-label="Next">→</button></div>
+<div class="bar"><label>Separate <input id="explode" type="range" min="0" max="120" value="85"></label><label><input type="checkbox" id="mesh"> Edges</label><button id="top">Plan</button><button id="reset">Reset</button></div></nav>
+<div class="pair"><figure><canvas id="a"></canvas><figcaption><span>Whole structure</span><small id="aN"></small></figcaption></figure><figure><canvas id="b"></canvas><figcaption><span id="bTitle">Linked pieces</span><small id="bN"></small></figcaption></figure></div>
+<header class="lead"><h2 id="parent"></h2><button id="all">Show all pieces</button></header><p id="status"></p>
+<div class="table"><table><thead><tr><th>Piece</th><th>PIECE_ID</th><th>Host</th><th>Evidence</th><th>Volume</th><th>Share</th><th>Inspect</th></tr></thead><tbody id="rows"></tbody></table></div>
+<footer>Drag either model to orbit both. Use the slider to move the parts apart. The left view shows the assembled pieces in their original positions. The right view uses display offsets only. Raised pieces are possible roof features. The repeat test removes every fourth 0.8 m sampling cell and refits the roof. A repeated feature overlaps the refit by at least 50% intersection over union. All pieces require review. Their labels describe geometry only. No parcel or external roofprint data were used. <p id="key"></p></footer></main>
+<script>
+const D=/*EXAMPLES*/;
+const $=s=>document.getElementById(s),fmt=(x,d=1)=>Number(x).toFixed(d);
+let index=0,e,yaw,tilt,scale,span,solo=-1;
+const palette=[[69,194,180],[241,157,76],[220,94,120],[151,140,248],[227,194,73],[94,168,242],[188,214,126],[255,170,130]];
+const kind={CORE:'Core',SECTION:'Section',RAISED:'Raised'};
+D.forEach((r,i)=>$('select').add(new Option(String(i+1).padStart(2,'0')+'  /  '+r.parts.length+(r.parts.length===1?' piece · ':' pieces · ')+r.id.slice(0,6),i)));
+function load(i){
+index=(i+D.length)%D.length;e=D[index];$('select').value=index;solo=-1;
+$('coords').textContent=e.key+'  /  '+e.location.join(', ')+' m';
+$('aN').textContent=fmt(e.total,2)+' m³';$('parent').textContent='Parent '+e.id;
+$('status').textContent=e.parts.length+' pieces sum to '+fmt(e.parts.reduce((a,p)=>a+p.vol,0),2)+' m³. Reassembly removed '+e.pairs+' internal triangle pairs and matched the parent shell.';
+$('key').textContent='SHELL_HASH  '+e.digest+'   /   Example '+(index+1)+' of '+D.length;
+$('rows').innerHTML=e.parts.map((p,j)=>'<tr><td><span style="background:rgb('+palette[j%8].join(',')+')"></span>'+(j+1)+' · '+kind[p.role]+'</td><td><code>'+p.id+'</code></td><td>'+(p.host?'Piece '+(e.parts.findIndex(q=>q.id===p.host)+1):'—')+'</td><td>'+(p.test||p.basis).toLowerCase().replaceAll('_',' ')+'</td><td>'+fmt(p.vol,2)+' m³</td><td>'+fmt(100*p.vol/e.total,2)+'%</td><td><button onclick="inspect('+j+')">Isolate</button></td></tr>').join('');
+reset()}
+function inspect(i){solo=i;render()}
+function reset(){solo=-1;let l=0,a=0;
+for(let [i,j] of e.parts[0].f.slice(e.parts[0].n*2)){let A=e.parts[0].v[i],B=e.parts[0].v[j],x=B[0]-A[0],y=B[1]-A[1];if(Math.hypot(x,y)>l){a=Math.atan2(y,x);l=Math.hypot(x,y)}}
+yaw=-a-.58;tilt=.62;span=2*Math.max(...e.parts.map(p=>p.v.reduce((q,v)=>Math.max(q,Math.hypot(...v)),0)));scale=1.05;$('explode').value=95;render()}
+function draw(canvas,data){
+let ctx=canvas.getContext('2d'),d=Math.min(2,window.devicePixelRatio||1),w=canvas.width=Math.round(canvas.clientWidth*d),h=canvas.height=Math.round(canvas.clientHeight*d);
+let img=ctx.createImageData(w,h),rgba=new Uint32Array(img.data.buffer),depth=new Float32Array(w*h);depth.fill(-1e9);
+let cs=Math.cos(yaw),sn=Math.sin(yaw),ct=Math.cos(tilt),st=Math.sin(tilt),k=Math.min(w*.86,h*.76)*scale/span;
+function project([x,y,z]){let u=x*cs-y*sn,v=x*sn+y*cs;return [w/2+k*u,h*.54-k*(v*st+z*ct),k*(z*st-v*ct)]}
+function rgb(c,f){let [r,g,b]=c.map(x=>Math.max(0,Math.min(255,Math.round(f*x))));return r+256*g+65536*b+4278190080}
+for(let [part,obj] of data.entries()){
+let right=canvas===$('b');
+if(right&&solo!=-1&&part!==solo)continue;
+let amount=right?+$('explode').value*.01:0;
+let vertices=obj.v.map(pt=>project(amount?pt.map((v,i)=>v+amount*obj.shift[i]):pt));
+for(let [m,[i,j,l]] of obj.f.entries()){
+let [x,y,z]=vertices[i],[X,Y,Z]=vertices[j],[U,V,W]=vertices[l];
+let a=X-x,b=Y-y,c=Z-z,u=U-x,v=V-y,q=W-z,A=a*v-b*u;
+if(A>=-1e-6)continue;
+let nx=c*v-b*q,ny=c*u-a*q,nz=-A;
+let light=.71+.38*(-.52*nx+.73*ny+.35*nz)/Math.hypot(nx,ny,nz);
+let color=palette[right?part%8:0];
+let col=m<obj.n?color:m<2*obj.n?color.map(x=>x*.61):right&&part?color.map(x=>x*.74+59):[233,227,213];
+let fill=rgb(col,light),edge=rgb(col,light*.56);
+let xmin=Math.max(0,Math.floor(Math.min(x,X,U))),xmax=Math.min(w-1,Math.ceil(Math.max(x,X,U))),ymin=Math.max(0,Math.floor(Math.min(y,Y,V))),ymax=Math.min(h-1,Math.ceil(Math.max(y,Y,V)));
+let r=$('mesh').checked?.42*d/(-A):0,p0=r*Math.hypot(u,v),p1=r*Math.hypot(a,b),p2=r*Math.hypot(a-u,b-v);
+for(let iy=ymin;iy<=ymax;iy++)for(let ix=xmin;ix<=xmax;ix++){
+let first=((ix-x)*v-(iy-y)*u)/A,second=((iy-y)*a-(ix-x)*b)/A,third=1-first-second;
+if(Math.min(first,second,third)<-1e-7)continue;
+let pos=iy*w+ix,deep=z+c*first+q*second;if(deep<=depth[pos])continue;
+depth[pos]=deep;rgba[pos]=(first<p0||second<p1||third<p2)?edge:fill;
+}}}
+ctx.putImageData(img,0,0);
+}
+function render(){$('bTitle').textContent=solo<0?'Linked pieces':'Piece '+(solo+1);$('bN').textContent=solo<0?e.parts.length+' volumes':fmt(e.parts[solo].vol,2)+' m³';draw($('a'),e.parts);draw($('b'),e.parts)}
+let drag=null;
+for(let cv of [$('a'),$('b')]){
+cv.onpointerdown=ev=>{drag=[ev.clientX,ev.clientY];cv.setPointerCapture(ev.pointerId)};
+cv.onpointermove=ev=>{if(!drag)return;yaw+=(ev.clientX-drag[0])*.011;tilt=Math.max(-1.5,Math.min(1.571,tilt+(ev.clientY-drag[1])*.01));drag=[ev.clientX,ev.clientY];render()};
+cv.onpointercancel=cv.onpointerup=()=>drag=null;
+cv.onwheel=ev=>{ev.preventDefault();scale=Math.min(4,Math.max(.3,scale*Math.exp(-ev.deltaY*.001)));render()}}
+$('select').onchange=()=>load(+$('select').value);$('mesh').onchange=$('explode').oninput=render;$('all').onclick=()=>inspect(-1);
+$('prev').onclick=()=>load(index-1);$('next').onclick=()=>load(index+1);
+$('top').onclick=()=>{yaw=0;tilt=Math.PI/2;render()};$('reset').onclick=reset;
+window.onkeydown=evt=>{if(evt.target.tagName==='SELECT')return;if(evt.key=='ArrowRight')load(index+1);if(evt.key=='ArrowLeft')load(index-1)};
+window.onresize=render;load(0);
+</script></html>

@@ -8,7 +8,6 @@ Thumbs.db
 
 # Local point clouds and geoprocessing outputs
 *.[lL][aA][sSzZ]
-!fixture/Northampton-strip.laz
 *.gdb/
 *.shp
 *.shx

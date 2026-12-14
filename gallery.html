@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Massachusetts · LiDAR roof geometry</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f4ee;color:#122f39;font:15px/1.5 system-ui,sans-serif}main{max-width:1400px;margin:auto;padding:3vh 4vw}b,small{font:600 12px/1.5 monospace;letter-spacing:.08em}b{color:#127a76}h1{font:400 clamp(30px,4vw,49px)/1.05 Georgia,serif;margin:6px 0 18px}nav,.bar,header,.panel{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}nav{border-top:1px solid #c4d1cd;padding:15px 0}button,select{color:inherit;font:inherit;border:1px solid #a5b6b6;border-radius:6px;padding:6px 12px;background:#fff8;cursor:pointer}button:hover,button:focus{background:#d2ebe6}input{accent-color:#127a76}.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}figure{position:relative;margin:0;background:#102833;color:#ecf5f4;border-radius:8px;overflow:hidden}canvas{display:block;width:100%;height:clamp(310px,46vh,620px);touch-action:none;cursor:grab}figcaption{position:absolute;inset:12px 16px auto;pointer-events:none;display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:15px}figcaption small{color:#a8cdcf}.panel{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:3vw;margin-top:22px}h2{margin:0;font:normal 25px/1.2 Georgia,serif}p{margin:8px 0;color:#37525a}footer{border-top:1px solid #c4d1cd;margin-top:18px;padding:14px 0;color:#577075;font-size:13px}header small{color:#59727c}.bar{justify-content:flex-start}label{cursor:pointer}@media(max-width:740px){.pair,.panel{grid-template-columns:1fr}canvas{height:32vh;min-height:238px}main{padding:14px 3vw}button,select{font-size:13px;padding:5px 7px}figcaption{font-size:13px}nav{padding:10px 0}select{max-width:65vw}h1{margin-bottom:8px}}
+</style>
+<main><header><div><b>MASSACHUSETTS &nbsp; / &nbsp; CLASSIFIED LIDAR &nbsp; + &nbsp; 03</b><h1>Roof geometry</h1></div><small id="coords"></small></header>
+<nav><div class="bar"><button id="prev" aria-label="Previous">←</button><select id="select" aria-label="Example"></select><button id="next" aria-label="Next">→</button></div>
+<div class="bar"><label><input type="checkbox" id="mesh" checked> Triangle edges</label><label><input type="checkbox" id="returns"> Roof returns</label><button id="top">Plan</button><button id="reset">Reset</button></div></nav>
+<div class="pair"><figure><canvas id="a"></canvas><figcaption><span id="aTitle"></span><small id="aN"></small></figcaption></figure><figure><canvas id="b"></canvas><figcaption><span id="bTitle"></span><small id="bN"></small></figcaption></figure></div>
+<div class="panel"><section><b id="tag"></b><h2 id="name"></h2><p id="note"></p></section><section><b>CHECK AGAINST HIDDEN RETURNS</b><h2 id="stat"></h2><p id="detail"></p></section></div>
+<footer>Drag either view to orbit both. Use the wheel to zoom or the arrows to browse. Gold dots show a sample of class 6 points through the model. The two colors on a split show optional roof parts. No parcels or external roofprints were used. The volume refers to the space under the roof down to estimated grade. Actual wall positions and building identity remain unverified.<p id="key"></p></footer></main>
+<script>
+const D=/*EXAMPLES*/;
+const $=s=>document.getElementById(s),fmt=(x,d=1)=>Number(x).toFixed(d);
+let index=0,e,yaw,tilt,scale,span;
+const names={faceted:'Intersecting planes',patches:'Planar patches',adaptive:'Adaptive mesh'};
+D.forEach((r,i)=>$('select').add(new Option(String(i+1).padStart(2,'0')+'  /  '+(r.step?'Height step':names[r.method]),i)));
+function load(i){
+index=(i+D.length)%D.length;e=D[index];$('select').value=index;
+let s=e.step,h=e.hold,t=e.test;
+let n=x=>x.reduce((m,r)=>m+r.n,0);
+$('coords').textContent='EPSG /*EPSG*/  ·  '+e.center[0]+' E  /  '+e.center[1]+' N';
+$('aTitle').textContent=s?'One envelope':'V2  ·  Original';$('bTitle').textContent=s?'Two roof parts':'V3  ·  Regularized';
+$('aN').textContent=n(e.left)+' roof triangles';$('bN').textContent=n(e.right)+' roof triangles';
+$('key').textContent='Candidate '+e.id+'   /   Example '+(index+1)+' of '+D.length;
+$('tag').textContent=s?'SPLIT FOR REVIEW':'PRIMARY MODEL';
+$('name').textContent=s?fmt(s.jump_m,2)+' m roof step':names[e.method];
+$('note').textContent=s?s.agree+' of '+s.sections+' cross sections support a height change along a '+fmt(s.length_m)+' m line. Combined volume changes by '+fmt(s.delta_pct,2)+'%. This could be an addition or a neighboring building.':fmt(100-100*n(e.right)/n(e.left))+'% fewer roof triangles. Volume changes from '+fmt(e.prev)+' to '+fmt(e.volume)+' m³ ('+fmt((e.volume/e.prev-1)*100,2)+'%).';
+$('stat').textContent=s?(h?.status=='OK'?fmt(h.single_mae,2)+' m → '+fmt(h.split_mae,2)+' m':h?'Split did not reproduce':'No split test'):t?.result=='ok'?fmt(t.mae_m,2)+' m mean absolute error':'No complete interior test';
+$('detail').textContent=s?(h?.status=='OK'?'Mean absolute error on '+h.n_hidden+' hidden returns near the step. The line was estimated again after masking.':h?'Masking a strip across the join produced an unstable result. Keep the original envelope.':'Only the full-data fit is shown.'):(t?.result=='ok'?t.n_hidden+' returns hidden from a '+fmt(t.radius_m)+' m radius patch. The view shows the full-data model.':'This example has insufficient test coverage.');
+reset()}
+function reset(){let l=0,a=0;for(let [i,j] of e.left[0].f.slice(e.left[0].n*2)){let A=e.left[0].v[i],B=e.left[0].v[j],x=B[0]-A[0],y=B[1]-A[1];if(Math.hypot(x,y)>l){a=Math.atan2(y,x);l=Math.hypot(x,y)}}
+yaw=-a-.58;tilt=.62;span=2*e.left[0].v.reduce((q,v)=>Math.max(q,Math.hypot(...v)),0);scale=1;render()}
+function draw(canvas,data){
+let ctx=canvas.getContext('2d'),d=Math.min(2,window.devicePixelRatio||1),w=canvas.width=Math.round(canvas.clientWidth*d),h=canvas.height=Math.round(canvas.clientHeight*d);
+let img=ctx.createImageData(w,h),rgba=new Uint32Array(img.data.buffer),depth=new Float32Array(w*h);depth.fill(-1e9);
+let cs=Math.cos(yaw),sn=Math.sin(yaw),ct=Math.cos(tilt),st=Math.sin(tilt),k=Math.min(w*.92,h*.86)*scale/span;
+function project([x,y,z]){let u=x*cs-y*sn,v=x*sn+y*cs;return [w/2+k*u,h*.54-k*(v*st+z*ct),k*(z*st-v*ct)]}
+function rgb(c,f){let [r,g,b]=c.map(x=>Math.max(0,Math.min(255,Math.round(f*x))));return r+256*g+65536*b+4278190080}
+for(let [part,obj] of data.entries()){
+let vertices=obj.v.map(project);
+for(let [m,[i,j,l]] of obj.f.entries()){
+let [x,y,z]=vertices[i],[X,Y,Z]=vertices[j],[U,V,W]=vertices[l];
+let a=X-x,b=Y-y,c=Z-z,u=U-x,v=V-y,q=W-z,A=a*v-b*u;
+if(A>=-1e-6)continue;
+let nx=c*v-b*q,ny=c*u-a*q,nz=-A;
+let light=.71+.38*(-.52*nx+.73*ny+.35*nz)/Math.hypot(nx,ny,nz);
+let col=m<obj.n?(part?[243,160,86]:[70,194,180]):m<2*obj.n?[133,157,165]:part?[249,211,168]:[233,227,213];
+let fill=rgb(col,light),edge=rgb(col,light*.56);
+let xmin=Math.max(0,Math.floor(Math.min(x,X,U))),xmax=Math.min(w-1,Math.ceil(Math.max(x,X,U))),ymin=Math.max(0,Math.floor(Math.min(y,Y,V))),ymax=Math.min(h-1,Math.ceil(Math.max(y,Y,V)));
+let r=$('mesh').checked?.42*d/(-A):0,p0=r*Math.hypot(u,v),p1=r*Math.hypot(a,b),p2=r*Math.hypot(a-u,b-v);
+for(let iy=ymin;iy<=ymax;iy++)for(let ix=xmin;ix<=xmax;ix++){
+let first=((ix-x)*v-(iy-y)*u)/A,second=((iy-y)*a-(ix-x)*b)/A,third=1-first-second;
+if(Math.min(first,second,third)<-1e-7)continue;
+let pos=iy*w+ix,deep=z+c*first+q*second;if(deep<=depth[pos])continue;
+depth[pos]=deep;rgba[pos]=(first<p0||second<p1||third<p2)?edge:fill;
+}}}
+ctx.putImageData(img,0,0);
+if($('returns').checked){ctx.fillStyle='#ffca5acd';for(let pt of e.pts){let [x,y]=project(pt);ctx.fillRect(x-d,y-d,2*d,2*d)}}
+}
+function render(){draw($('a'),e.left);draw($('b'),e.right)}
+let drag=null;
+for(let cv of [$('a'),$('b')]){
+cv.onpointerdown=ev=>{drag=[ev.clientX,ev.clientY];cv.setPointerCapture(ev.pointerId)};
+cv.onpointermove=ev=>{if(!drag)return;yaw+=(ev.clientX-drag[0])*.011;tilt=Math.max(-1.5,Math.min(1.571,tilt+(ev.clientY-drag[1])*.01));drag=[ev.clientX,ev.clientY];render()};
+cv.onpointercancel=cv.onpointerup=()=>drag=null;
+cv.onwheel=ev=>{ev.preventDefault();scale=Math.min(4,Math.max(.3,scale*Math.exp(-ev.deltaY*.001)));render()}}
+$('select').onchange=()=>load(+$('select').value);$('mesh').onchange=$('returns').onchange=render;
+$('prev').onclick=()=>load(index-1);$('next').onclick=()=>load(index+1);
+$('top').onclick=()=>{yaw=0;tilt=Math.PI/2;render()};$('reset').onclick=reset;
+window.onkeydown=evt=>{if(evt.target.tagName==='SELECT')return;if(evt.key=='ArrowRight')load(index+1);if(evt.key=='ArrowLeft')load(index-1)};
+window.onresize=render;load(0);
+</script></html>

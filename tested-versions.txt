@@ -1,0 +1,10 @@
+# Reference CPU run, Python 3.12.16, Linux x86-64. For exact comparisons.
+numpy==2.3.5
+scipy==1.17.0
+shapely==2.2.0
+laspy==2.7.0
+lazrs==0.8.2
+pyproj==3.8.0
+pyshp==2.3.1
+matplotlib==3.10.8
+contourpy==1.3.3
