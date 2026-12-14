@@ -11,6 +11,7 @@ from fast import Writer, put_mesh, unique_rows
 from partition import validate
 from verify import topology
 from tiles import Mosaic
+from ordered import run_jobs, volume_lines
 from roofer_trial import outlines
 
 
@@ -193,6 +194,59 @@ def cityseq(folder):
                 ) * scale + origin
 
 
+def batch_faces(v, shell):
+    """Vectorize short simple faces. GEOS still chooses each constrained diagonal.
+    Fall back in original order for ambiguous projection or malformed geometry,
+    so the first rejection reason remains unchanged.
+    """
+    groups = {}
+    result = [None] * len(shell)
+    for i, rings in enumerate(shell):
+        if len(rings) == 1 and 3 <= len(rings[0]) <= 8:
+            groups.setdefault(len(rings[0]), []).append(i)
+    for size, indices in groups.items():
+        if len(indices) < 4:
+            continue
+        ids = np.asarray([shell[i][0] for i in indices])
+        pts = v[ids]
+        e = pts - pts[:, :1]
+        normal = np.cross(e, np.roll(e, -1, axis=1)).sum(axis=1)
+        if (np.linalg.norm(normal, axis=1) < 1e-9).any():
+            continue
+        if size == 3:
+            for i in indices:
+                result[i] = [shell[i][0]]
+            continue
+        axis = np.argmax(abs(normal), axis=1)
+        proj = (axis[:, None] + [1, 2]) % 3
+        xy = np.take_along_axis(pts, proj[:, None, :], axis=2)
+        try:
+            polygons = sh.polygons(xy)
+            if not np.all(sh.is_valid(polygons) & (sh.area(polygons) > 0)):
+                continue
+            tri = sh.constrained_delaunay_triangles(polygons)
+            if np.any(sh.get_num_geometries(tri) != size - 2):
+                continue
+            coords = sh.get_coordinates(tri).reshape(len(ids), size - 2, 4, 2)[:, :, :3]
+        except (ValueError, sh.errors.GEOSException):
+            continue
+        # Map each projected corner back to exactly one original 3D vertex.
+        match = (coords[:, :, :, None, :] == xy[:, None, None, :, :]).all(axis=-1)
+        if np.any(match.sum(axis=-1) != 1):
+            continue
+        out = ids[np.arange(len(ids))[:, None, None], match.argmax(axis=-1)]
+        a, b, c = v[out].transpose(2, 0, 1, 3)
+        dot = np.matmul(np.cross(b - a, c - a), normal[:, :, None])[:, :, 0]
+        if (np.abs(dot) < 1e-10).any():
+            continue
+        flip = dot < 0
+        out[flip] = out[flip][:, ::-1]
+        for i, t in zip(indices, out.tolist()):
+            result[i] = t
+    for i, rings in enumerate(shell):
+        yield result[i] if result[i] is not None else face_triangles(v, rings)
+
+
 def parse(obj, v):
     roof = []
     rest = []
@@ -207,11 +261,12 @@ def parse(obj, v):
             if len(geo["boundaries"]) != 1:
                 raise ValueError("interior_shell")
             faces = []
-            for rings, key in zip(
-                geo["boundaries"][0], semantics["values"][0], strict=True
+            for triangles, key in zip(
+                batch_faces(v, geo["boundaries"][0]),
+                semantics["values"][0],
+                strict=True,
             ):
                 isroof = semantics["surfaces"][key]["type"] == "RoofSurface"
-                triangles = face_triangles(v, rings)
                 faces.extend(triangles)
                 (roof if isroof else rest).extend(triangles)
                 count += int(isroof)
@@ -230,17 +285,77 @@ def parse(obj, v):
     return np.asarray(roof + rest), len(roof), count, solids, vol
 
 
+def _open(cache, meta, extent):
+    global _survey
+    _survey = Mosaic(cache, meta, extent)
+
+
+def _score(job):
+    uid, attr, obj, v, line, p, epsg, masked, hole = job
+    e = json.loads(line)
+    row = dict(
+        PARENT_ID=uid,
+        GROUP_KEY="E" + str(epsg) + "_" + uid,
+        state="ok",
+        mode=attr.get("rf_extrusion_mode"),
+        codes=attr.get("rf_val3dity_lod22"),
+        area_m2=p.area,
+        e_method=e.get("METHOD"),
+        e_volume=e.get("TOTAL_M3"),
+        r_reported=attr.get("rf_volume_lod22"),
+        e_caps=sum(
+            part["attributes"]["KIND"] == "RAISED" for part in e.get("pieces", [])
+        ),
+    )
+    try:
+        f, nt, nplanes, nsolids, vol = parse(obj, v)
+    except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
+        row["state"] = "roofer_" + str(exc)
+        return row, None
+    if "failure" in e:
+        row["state"] = "eaves_" + e["failure"]
+        return row, None
+    if row["mode"] != "standard":
+        row["state"] = "fallback"
+    E = v7(e)
+    R = (v, f[:nt])
+    row.update(
+        r_roofs=nplanes,
+        r_solids=nsolids,
+        r_volume=vol,
+        volume_pct=100 * (vol / e["TOTAL_M3"] - 1),
+        e_tri=len(E[1]),
+        r_tri=nt,
+        e_bend=bend(*E),
+        r_bend=bend(*R),
+    )
+    row["r_ground"] = attr.get("rf_h_ground")
+    row["r_low_coverage"] = attr.get("rf_pointcloud_unusable")
+    if masked and hole is None:
+        row["state"] = "too_small"
+        return row, None
+    q = _survey.query(p.bounds)
+    q = q[q[:, 3] == 6, :3]
+    if masked:
+        x, y, r = hole
+        q = q[np.round(np.linalg.norm(q[:, :2] - [x, y], axis=1), 6) < r]
+    else:
+        q = q[sh.contains_xy(p.buffer(-0.20), *q[:, :2].T)]
+    measure(row, q, E, R)
+
+    return row, None if masked else (v, f)
+
+
 def compare(a):
     a.out.mkdir(parents=True, exist_ok=False)
     meta = [json.loads(p.read_text()) for p in sorted(a.cache.glob("*/info.json"))]
     if len({r["epsg"] for r in meta}) != 1:
         raise ValueError("One CRS required")
     boxes = np.array([r["bounds"] for r in meta])
-    m = Mosaic(a.cache, meta, np.r_[boxes[:, :2].min(0), boxes[:, 2:].max(0)])
+    extent = np.r_[boxes[:, :2].min(0), boxes[:, 2:].max(0)]
     plans = outlines(a.root)
     holes = json.loads((a.root / "holes.json").read_text()) if a.mask else {}
-    with (a.eaves / "volumes.jsonl").open() as fp:
-        base = {obj["PARENT_ID"]: obj for obj in map(json.loads, fp)}
+    base = volume_lines(a.eaves)
     if set(base) != set(plans):
         raise ValueError("different parent sets")
     rows = {}
@@ -251,65 +366,35 @@ def compare(a):
         w.field("R_M3", "N", 21, 6)
         w.field("E_M3", "N", 21, 6)
         w.field("ROOFS", "N", 10)
-        for uid, attr, obj, v in cityseq(a.roofer):
-            e = base[uid]
-            p = plans[uid]
-            row = dict(
-                PARENT_ID=uid,
-                GROUP_KEY="E" + str(meta[0]["epsg"]) + "_" + uid,
-                state="ok",
-                mode=attr.get("rf_extrusion_mode"),
-                codes=attr.get("rf_val3dity_lod22"),
-                area_m2=p.area,
-                e_method=e.get("METHOD"),
-                e_volume=e.get("TOTAL_M3"),
-                r_reported=attr.get("rf_volume_lod22"),
-                e_caps=sum(
-                    part["attributes"]["KIND"] == "RAISED"
-                    for part in e.get("pieces", [])
-                ),
+        jobs = (
+            (
+                uid,
+                attr,
+                obj,
+                v,
+                base[uid],
+                plans[uid],
+                meta[0]["epsg"],
+                a.mask,
+                holes.get(uid),
             )
+            for uid, attr, obj, v in cityseq(a.roofer)
+        )
+        for row, mesh in run_jobs(
+            _score, jobs, getattr(a, "workers", 1), _open, (a.cache, meta, extent)
+        ):
+            uid = row["PARENT_ID"]
             rows[uid] = row
-            try:
-                f, nt, nplanes, nsolids, vol = parse(obj, v)
-            except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
-                row["state"] = "roofer_" + str(exc)
-                continue
-            if "failure" in e:
-                row["state"] = "eaves_" + e["failure"]
-                continue
-            if row["mode"] != "standard":
-                row["state"] = "fallback"
-            E = v7(e)
-            R = (v, f[:nt])
-            row.update(
-                r_roofs=nplanes,
-                r_solids=nsolids,
-                r_volume=vol,
-                volume_pct=100 * (vol / e["TOTAL_M3"] - 1),
-                e_tri=len(E[1]),
-                r_tri=nt,
-                e_bend=bend(*E),
-                r_bend=bend(*R),
-            )
-            row["r_ground"] = attr.get("rf_h_ground")
-            row["r_low_coverage"] = attr.get("rf_pointcloud_unusable")
-            if not a.mask:
-                put_mesh(w, v, f)
+            if mesh is not None:
+                put_mesh(w, *mesh)
                 w.record(
-                    uid, row["GROUP_KEY"], row["state"], vol, e["TOTAL_M3"], nplanes
+                    uid,
+                    row["GROUP_KEY"],
+                    row["state"],
+                    row["r_volume"],
+                    row["e_volume"],
+                    row["r_roofs"],
                 )
-            elif uid not in holes:
-                row["state"] = "too_small"
-                continue
-            q = m.query(p.bounds)
-            q = q[q[:, 3] == 6, :3]
-            if a.mask:
-                x, y, r = holes[uid]
-                q = q[np.round(np.linalg.norm(q[:, :2] - [x, y], axis=1), 6) < r]
-            else:
-                q = q[sh.contains_xy(p.buffer(-0.20), *q[:, :2].T)]
-            measure(row, q, E, R)
     if a.mask:
         for ext in ["shp", "dbf", "shx"]:
             (a.out / ("roofer." + ext)).unlink()
@@ -329,4 +414,5 @@ if __name__ == "__main__":
     for name in ["root", "cache", "eaves", "roofer", "out"]:
         p.add_argument(name, type=Path)
     p.add_argument("--mask", action="store_true")
+    p.add_argument("--workers", type=int, default=1)
     compare(p.parse_args())

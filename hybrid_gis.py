@@ -2,7 +2,10 @@
 
 import build
 from pathlib import Path
-import argparse, json, csv
+import argparse, json, csv, tempfile
+from types import SimpleNamespace
+from ordered import run_jobs, volume_lines
+from terrain import produce
 from collections import Counter
 import numpy as np
 import shapefile
@@ -74,11 +77,16 @@ def terrain_delta(m, p, co, o, vol, cache=None):
         g, _, roof = aggregate(m, box)
     x = box[0] + (np.arange(g.shape[1]) + 0.5) * CELL
     y = box[3] - (np.arange(g.shape[0]) + 0.5) * CELL
-    inside = sh.contains_xy(p, x[None, :], y[:, None])
+    # Restrict both polygon predicates to the occupied window plus its mask.
+    n = int(HALO / CELL) - 1
+    roi = np.s_[n:-n, n:-n]
+    xx, yy = x[None, n:-n], y[n:-n, None]
+    inside = np.zeros(g.shape, bool)
+    inside[roi] = sh.contains_xy(p, xx, yy)
     i, j = np.nonzero(inside)
     if len(i) < 25:
         return dict(reason="small")
-    g[sh.intersects_xy(p.buffer(0.5), x[None, :], y[:, None])] = np.nan
+    g[roi][sh.intersects_xy(p.buffer(0.5), xx, yy)] = np.nan
     dem, gap = interpolate(g, inside)
     z = dem[i, j]
     plan = design(np.c_[x[j], y[i]], o) @ co
@@ -189,7 +197,156 @@ def columns(w, items):
         w.field(k, "N", 22, 7)
 
 
-def run(cache, root, eaves, hybrid, scores, out, bounds, keep_parts=True):
+def _check(job):
+    out, layer, count = job
+    if layer == "reassembled":
+        return layer, rebuild(out / "pieces.shp")
+    return layer, audit(out, set(), count_override=count, layer=layer)
+
+
+def _open(cache, bounds, folder):
+    global _context
+    m, _ = survey(cache, bounds)
+    g, r = (np.load(folder / name, mmap_mode="r") for name in ["g.npy", "r.npy"])
+    _context = (m, (pad(bounds, HALO), g, r))
+
+
+def _feature(job, context=None):
+    m, raster = _context if context is None else context
+    rec, shape, line, plan, repeat, score, keep_parts, h_id, v_id = job
+    base = json.loads(line)
+    uid = rec.BID
+    if rec.GROUP_KEY != base["GROUP_KEY"] or abs(base["TOTAL_M3"] - rec.V7_M3) > 1e-5:
+        raise ValueError("stale group")
+    parts, source, decision = choose(
+        base,
+        rec,
+        shape,
+        plan,
+        repeat,
+        keep_parts,
+    )
+    v, f, digest, prior = assemble(parts)
+    if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
+        raise ValueError("stale geometry")
+    p, _ = floor(v, f)
+    co, o = grade(v, f)
+    info = terrain_delta(m, p, co, o, prior, raster)
+    delta = round(info["candidate_m"], 7) if info["reason"] == "dem" else 0.0
+    if delta:
+        try:
+            shifted = move(parts, delta)
+            vv, ff, dd, vol = assemble(shifted)
+            if abs(vol - prior + p.area * delta) > max(0.0001, prior * 1e-8):
+                raise ValueError("volume change")
+            v, f, digest, parts = vv, ff, dd, shifted
+        except (ValueError, np.linalg.LinAlgError):
+            info["reason"] = "geometry"
+            delta = 0.0
+    total = vol if delta else prior
+    q = m.query(pad(p.bounds, 2), facade=True)
+    q = q[q[:, 3] == 6]
+    if not len(q):
+        raise ValueError("missing survey coverage")
+    edge = edge_check(q, p)
+    test = q[sh.contains_xy(plan.buffer(-0.2), *q[:, :2].T)]
+    height = surface(v, f, test)
+    valid = np.isfinite(height)
+    err = abs(height[valid] - test[valid, 2])
+    mae = float(err.mean()) if len(err) else None
+    info.update(
+        test_returns=len(test),
+        missing_z=int((~valid).sum()),
+        roof_p90_m=float(np.quantile(err, 0.9)) if len(err) else None,
+    )
+    if source == "ROOFER" and (
+        not score.get("r_mae") or mae is None or abs(mae - float(score["r_mae"])) > 0.01
+    ):
+        raise ValueError("roof scores inconsistent with current survey")
+    base_z = float((np.asarray(p.centroid.coords[0]) - o) @ co[:2] + co[2] + delta)
+    row = dict(
+        mean_height_m=total / p.area,
+        base_z_m=base_z,
+        PARENT_ID=uid,
+        GROUP_KEY=rec.GROUP_KEY,
+        source=source,
+        decision=decision,
+        pieces=len(parts),
+        old_parts=len(base["pieces"]),
+        v7_m3=rec.V7_M3,
+        prior_m3=prior,
+        total_m3=total,
+        area_m2=p.area,
+        dz_m=delta,
+        dv_m3=total - prior,
+        roof_mae_m=mae,
+        centroid_shift_m=p.centroid.distance(plan.centroid),
+        outline_diff_m2=p.symmetric_difference(plan).area,
+        **info,
+        **edge
+    )
+    common_values = [
+        uid,
+        rec.GROUP_KEY,
+        digest,
+        source,
+        "HYBRID" if source == "ROOFER" else base["METHOD"],
+        "REVIEW",
+        info["reason"],
+        decision,
+    ]
+
+    def values(volume):
+        return [
+            len(parts),
+            edge["edge_bins"],
+            h_id,
+            v_id,
+            volume,
+            total,
+            p.area,
+            total / p.area,
+            base_z,
+            delta,
+            total - prior,
+            info.get("max_gap_m"),
+            edge["edge_spread_m"],
+            info.get("roof_cells"),
+            mae,
+        ]
+
+    pieces = [
+        (a, b, [key, *common_values, key, host, kind, *values(validate(a, b))])
+        for key, host, kind, a, b in parts
+    ]
+    return row, v, f, p, [uid, *common_values, *values(total)], pieces
+
+
+def _compute(cache, bounds, out, m, raster, jobs, workers):
+    if workers == 1:
+        for job in jobs:
+            yield _feature(job, (m, raster))
+        return
+    # Spawn-safe shared inputs, removed after every worker closes its maps.
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        folder = Path(tmp)
+        np.save(folder / "g.npy", raster[1])
+        np.save(folder / "r.npy", raster[2])
+        yield from run_jobs(_feature, jobs, workers, _open, (cache, bounds, folder))
+
+
+def run(
+    cache,
+    root,
+    eaves,
+    hybrid,
+    scores,
+    out,
+    bounds,
+    keep_parts=True,
+    workers=1,
+    grids_out=None,
+):
     grid(bounds)
     m, crs = survey(cache, bounds)
     h, vref = crs.sub_crs_list
@@ -205,14 +362,17 @@ def run(cache, root, eaves, hybrid, scores, out, bounds, keep_parts=True):
 
     qa = read(hybrid / "decisions.csv")
     metrics = read(scores / "scores.csv")
-    with (eaves / "volumes.jsonl").open() as f:
-        old = {r["PARENT_ID"]: r for r in map(json.loads, f)}
+    old = volume_lines(eaves)
     if not plans.keys() == old.keys() == qa.keys() == metrics.keys():
         raise ValueError("mismatched parent sets")
     out.mkdir(parents=True, exist_ok=False)
     extent = pad(bounds, HALO)
-    ground, unused, six = aggregate(m, extent)
-    del unused
+    ground, dsm, six = aggregate(
+        m, extent, workers=workers, need_dsm=grids_out is not None
+    )
+    if grids_out is not None:
+        produce(m, bounds, crs, grids_out, workers=workers, observed=(ground, dsm, six))
+    del dsm
     raster = (extent, ground, six)
     rows = []
     common = [
@@ -236,127 +396,28 @@ def run(cache, root, eaves, hybrid, scores, out, bounds, keep_parts=True):
         columns(parents, common)
         columns(footprints, common)
         columns(pieces, common + [("PIECE_ID", 35), ("HOST_ID", 35), ("KIND", 14)])
-        for feature in reader.iterShapeRecords():
-            rec = feature.record
-            uid = rec.BID
-            base = old.pop(uid)
-            if (
-                rec.GROUP_KEY != base["GROUP_KEY"]
-                or abs(base["TOTAL_M3"] - rec.V7_M3) > 1e-5
-            ):
-                raise ValueError("stale group")
-            parts, source, decision = choose(
-                base,
-                rec,
-                feature.shape,
-                plans[uid],
-                qa[uid].get("matches_repeat"),
-                keep_parts,
-            )
-            v, f, digest, prior = assemble(parts)
-            if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
-                raise ValueError("stale geometry")
-            p, _ = floor(v, f)
-            co, o = grade(v, f)
-            info = terrain_delta(m, p, co, o, prior, raster)
-            delta = round(info["candidate_m"], 7) if info["reason"] == "dem" else 0.0
-            if delta:
-                try:
-                    shifted = move(parts, delta)
-                    vv, ff, dd, vol = assemble(shifted)
-                    if abs(vol - prior + p.area * delta) > max(0.0001, prior * 1e-8):
-                        raise ValueError("volume change")
-                    v, f, digest, parts = vv, ff, dd, shifted
-                except (ValueError, np.linalg.LinAlgError):
-                    info["reason"] = "geometry"
-                    delta = 0.0
-            total = validate(v, f)
-            q = m.query(pad(p.bounds, 2), facade=True)
-            q = q[q[:, 3] == 6]
-            if not len(q):
-                raise ValueError("missing survey coverage")
-            edge = edge_check(q, p)
-            test = q[sh.contains_xy(plans[uid].buffer(-0.2), *q[:, :2].T)]
-            height = surface(v, f, test)
-            valid = np.isfinite(height)
-            err = abs(height[valid] - test[valid, 2])
-            mae = float(err.mean()) if len(err) else None
-            info.update(
-                test_returns=len(test),
-                missing_z=int((~valid).sum()),
-                roof_p90_m=float(np.quantile(err, 0.9)) if len(err) else None,
-            )
-            score = metrics[uid]
-            if source == "ROOFER" and (
-                not score.get("r_mae")
-                or mae is None
-                or abs(mae - float(score["r_mae"])) > 0.01
-            ):
-                raise ValueError("roof scores inconsistent with current survey")
-            base_z = float(
-                (np.asarray(p.centroid.coords[0]) - o) @ co[:2] + co[2] + delta
-            )
-            row = dict(
-                mean_height_m=total / p.area,
-                base_z_m=base_z,
-                PARENT_ID=uid,
-                GROUP_KEY=rec.GROUP_KEY,
-                source=source,
-                decision=decision,
-                pieces=len(parts),
-                old_parts=len(base["pieces"]),
-                v7_m3=rec.V7_M3,
-                prior_m3=prior,
-                total_m3=total,
-                area_m2=p.area,
-                dz_m=delta,
-                dv_m3=total - prior,
-                roof_mae_m=mae,
-                centroid_shift_m=p.centroid.distance(plans[uid].centroid),
-                outline_diff_m2=p.symmetric_difference(plans[uid]).area,
-                **info,
-                **edge
-            )
+
+        def jobs():
+            for record in reader.iterRecords():
+                uid = record.BID
+                # V7 comes directly from the linked architecture. Avoid decoding
+                # its redundant trial triangles when they cannot be selected.
+                shape = reader.shape(record.oid) if record.SOURCE != "V7" else None
+                yield SimpleNamespace(**record.as_dict()), shape, old.pop(uid), plans[
+                    uid
+                ], qa[uid].get("matches_repeat"), metrics[uid], keep_parts, h_id, v_id
+
+        for row, v, f, p, attrs, part_rows in _compute(
+            cache, bounds, out, m, raster, jobs(), workers
+        ):
             rows.append(row)
-            common_values = [
-                uid,
-                rec.GROUP_KEY,
-                digest,
-                source,
-                "HYBRID" if source == "ROOFER" else base["METHOD"],
-                "REVIEW",
-                info["reason"],
-                decision,
-            ]
-
-            def values(volume):
-                return [
-                    len(parts),
-                    edge["edge_bins"],
-                    h_id,
-                    v_id,
-                    volume,
-                    total,
-                    p.area,
-                    total / p.area,
-                    base_z,
-                    delta,
-                    total - prior,
-                    info.get("max_gap_m"),
-                    edge["edge_spread_m"],
-                    info.get("roof_cells"),
-                    mae,
-                ]
-
             put_mesh(parents, v, f)
             footprints.shape(sh.orient_polygons(p, exterior_cw=True).__geo_interface__)
             for w in [parents, footprints]:
-                w.record(uid, *common_values, *values(total))
-            for key, host, kind, a, b in parts:
+                w.record(*attrs)
+            for a, b, fields in part_rows:
                 put_mesh(pieces, a, b)
-                pieces.record(
-                    key, *common_values, key, host, kind, *values(validate(a, b))
-                )
+                pieces.record(*fields)
             if len(rows) % 100 == 0:
                 print(len(rows), flush=True)
     if old:
@@ -370,10 +431,13 @@ def run(cache, root, eaves, hybrid, scores, out, bounds, keep_parts=True):
         sources=Counter(r["source"] for r in rows),
         decisions=Counter(r["decision"] for r in rows),
         grade=Counter(r["reason"] for r in rows),
-        reassembled=rebuild(out / "pieces.shp"),
     )
-    for name, n in [("parents", len(rows)), ("pieces", sum(r["pieces"] for r in rows))]:
-        stats[name] = audit(out, set(), count_override=n, layer=name)
+    checks = [
+        (out, "reassembled", None),
+        (out, "parents", len(rows)),
+        (out, "pieces", sum(r["pieces"] for r in rows)),
+    ]
+    stats.update(run_jobs(_check, checks, min(workers, 3)))
     (out / "audit.json").write_text(json.dumps(stats, indent=2))
     print(stats)
 
@@ -388,5 +452,11 @@ if __name__ == "__main__":
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Preserve all V7 multipart groups",
+    )
+    p.add_argument("--workers", type=int, default=1)
+    p.add_argument(
+        "--grids-out",
+        type=Path,
+        help="Produce the five terrain layers using the same observation pass",
     )
     run(**vars(p.parse_args()))

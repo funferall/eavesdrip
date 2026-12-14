@@ -177,18 +177,23 @@ class Store:
         self.P = np.load(path / "points.npy", mmap_mode="r")
         self.index = np.load(path / "offsets.npy")
 
-    def query(self, extent, roof=False, facade=False):
-        x, y, X, Y = extent
+    def blocks(self, extent):
+        """Raw schema 2 row spans overlapping extent. Caller applies exact bounds."""
         ij = np.floor((np.reshape(extent, (2, 2)) - self.lo) / BLOCK).astype(int)
         i, j = ij[0].clip(0, [self.nx, self.ny])
         I, J = (ij[1] + 1).clip(0, [self.nx, self.ny])
         if i >= I or j >= J:
-            return []
-        rows = []
+            return
         for r in range(j, J):
             a = self.P[self.index[r * self.nx + i] : self.index[r * self.nx + I]]
             if not len(a):
                 continue
+            yield a
+
+    def query(self, extent, roof=False, facade=False):
+        x, y, X, Y = extent
+        rows = []
+        for a in self.blocks(extent):
             # Filter on a contiguous copy of the class column, then convert
             # only the retained rows. Values are identical to a full conversion.
             c = np.ascontiguousarray(a[:, 3])

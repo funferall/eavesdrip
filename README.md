@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[Fast hybrid processing and benchmark](PERFORMANCE.md)
+
 [Hybrid roofs, terrain grids and GIS validation](TERRAIN.md)
 
 [Roofer 1.0 comparison and optional hybrid trial](ROOFER.md)

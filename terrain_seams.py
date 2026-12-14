@@ -46,7 +46,7 @@ def fixed_parents(a, b, trial):
     )
 
 
-def check(original, split, bounds, trial=None):
+def check(original, split, bounds, trial=None, workers=1):
     a, c = survey(original, bounds)
     b, d = survey(split, bounds)
     if c != d:
@@ -59,7 +59,7 @@ def check(original, split, bounds, trial=None):
         if l < bounds[0] or y < bounds[1] or r > bounds[2] or t > bounds[3]:
             raise ValueError("supply the exact union of split cores")
         i, j = int((bounds[3] - t) * 2), int((l - bounds[0]) * 2)
-        for name, arr in layers(b, core).items():
+        for name, arr in layers(b, core, workers).items():
             h, w = arr.shape
             ref = reference[name][i : i + h, j : j + w]
             result[name] = result.get(name, 0) + int(
@@ -79,6 +79,7 @@ if __name__ == "__main__":
         type=Path,
         help="Also compare fixed trial.shp ground and edge metrics",
     )
+    p.add_argument("--workers", type=int, default=1)
     res = check(**vars(p.parse_args()))
     print(json.dumps(res, indent=2))
     if any(res["changed_cells"].values()) or res.get("changed"):

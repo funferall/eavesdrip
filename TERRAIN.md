@@ -1,5 +1,7 @@
 # Eavesdrip hybrid terrain pilot
 
+[Faster combined command and equivalence checks](PERFORMANCE.md)
+
 This branch uses the survey for detection, grade and QA. No parcels or external roofprint vintages enter the model. Use this as an optional postprocess on one owner batch at a time. The original reconstruction and four-GPU scheduler are unchanged.
 
 ## ArcGIS Pro

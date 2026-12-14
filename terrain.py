@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import argparse, json, subprocess, tempfile
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.ndimage import gaussian_filter, distance_transform_edt
 import shapely as sh
@@ -60,33 +61,75 @@ def survey(cache, bounds):
     return m, crs
 
 
-def aggregate(m, bounds):
-    # Half-open ownership, with the same origin in every batch. Integer mm sums.
+def _parallel(fn, jobs, workers):
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    if workers == 1:
+        for job in jobs:
+            fn(job)
+    else:
+        with ThreadPoolExecutor(workers) as pool:
+            # Consume exceptions before using any output arrays.
+            for _ in pool.map(fn, jobs):
+                pass
+
+
+def aggregate(m, bounds, workers=1, need_dsm=True):
+    # Each task owns disjoint half-open rows. Bin in the original integer
+    # millimetres, retaining the survey's float64 -> float32 height conversion.
     l, d, r, t = grid(bounds)
     shape = (t - d, r - l)
-    count = np.zeros(shape, "i4")
-    total = np.zeros(shape, "i8")
-    dsm = np.full(shape, -np.inf, "f4")
-    roof = dsm.copy()
-    for j in range(d, t, 128):
-        k = min(t, j + 128)
-        q = m.query((l * CELL, j * CELL, r * CELL, k * CELL), facade=True)
-        x, y = np.floor(q[:, :2].T / CELL).astype("i8")
-        good = (x >= l) & (x < r) & (y >= j) & (y < k)
-        ids = (t - 1 - y[good]) * (r - l) + x[good] - l
-        z = q[good, 2]
-        c = q[good, 3]
-        np.maximum.at(dsm.ravel(), ids, z)
-        a = c == 6
-        np.maximum.at(roof.ravel(), ids[a], z[a])
-        a = c == 2
-        np.add.at(count.ravel(), ids[a], 1)
-        np.add.at(total.ravel(), ids[a], np.rint(z[a] * 1000).astype("i8"))
     g = np.full(shape, np.nan, "f4")
-    np.divide(total, count * 1000.0, out=g, where=(count > 0) & ~np.isfinite(roof))
+    roof = np.full(shape, -np.inf, "f4")
+    dsm = roof.copy() if need_dsm else None
+
+    def strip(j):
+        k = min(j + 64, t)
+        extent = (l * CELL, j * CELL, r * CELL, k * CELL)
+        roi = np.s_[t - k : t - j, :]
+        count = np.zeros(g[roi].shape, "i4")
+        total = np.zeros(g[roi].shape, "i8")
+        for x, y, mm, c in _samples(m, extent):
+            good = (x >= l) & (x < r) & (y >= j) & (y < k)
+            ids = (k - 1 - y[good]) * (r - l) + x[good] - l
+            h = mm[good]
+            cls = c[good]
+            z = (h * 0.001).astype("f4")
+            if need_dsm:
+                np.maximum.at(dsm[roi].ravel(), ids, z)
+            a = cls == 6
+            np.maximum.at(roof[roi].ravel(), ids[a], z[a])
+            a = cls == 2
+            np.add.at(count.ravel(), ids[a], 1)
+            np.add.at(total.ravel(), ids[a], h[a])
+        np.divide(
+            total,
+            count * 1000.0,
+            out=g[roi],
+            where=(count > 0) & ~np.isfinite(roof[roi]),
+        )
+
+    _parallel(strip, range(d, t, 64), workers)
     for a in (dsm, roof):
-        a[~np.isfinite(a)] = np.nan
+        if a is not None:
+            a[~np.isfinite(a)] = np.nan
     return g, dsm, roof
+
+
+def _samples(m, extent):
+    if not isinstance(m, Mosaic):
+        q = m.query(extent, facade=True)
+        x, y = np.floor(q[:, :2].T / CELL).astype("i8")
+        yield x, y, np.rint(q[:, 2] * 1000).astype("i8"), q[:, 3]
+        return
+    for store in m.stores:
+        # stage_one sets origin to floor(min) - 1 in each projected axis.
+        ox, oy = store.lo
+        if not (ox.is_integer() and oy.is_integer()):
+            raise ValueError("Expected a whole-metre schema 2 origin")
+        for points in store.blocks(extent):
+            x, y, z, c, _ = np.asarray(points).T
+            yield x // 500 + int(2 * ox), y // 500 + int(2 * oy), z, c
 
 
 def interpolate(g, targets=None):
@@ -183,9 +226,38 @@ def export(path, a, bounds, crs):
         )
 
 
-def layers(m, bounds):
-    g, dsm, roof = aggregate(m, pad(bounds, HALO))
-    dem, gap = interpolate(g)
+def grid_dem(g, workers):
+    # The 48 m overlap contains both the 24 m distance limit and the
+    # widest Gaussian kernel (sigma 32 cells, truncated at 3 sigma).
+    margin = int(HALO / CELL)
+    size = 640
+    dem = np.empty_like(g)
+    gap = np.empty_like(g)
+    h, w = g.shape
+
+    def tile(ij):
+        i, j = ij
+        y, x = max(i - margin, 0), max(j - margin, 0)
+        slab = g[y : i + size + margin, x : j + size + margin]
+        mask = np.zeros_like(slab, dtype=bool)
+        local = np.s_[i - y : i - y + size, j - x : j - x + size]
+        mask[local] = True
+        z, d = interpolate(slab, mask)
+        core = np.s_[i : i + size, j : j + size]
+        dem[core] = z[local]
+        gap[core] = d[local]
+
+    _parallel(
+        tile, ((i, j) for i in range(0, h, size) for j in range(0, w, size)), workers
+    )
+    return dem, gap
+
+
+def layers(m, bounds, workers=1, observed=None):
+    g, dsm, roof = (
+        aggregate(m, pad(bounds, HALO), workers) if observed is None else observed
+    )
+    dem, gap = grid_dem(g, workers)
     n = int(HALO / CELL)
     core = np.s_[n:-n, n:-n]
     return {
@@ -196,9 +268,9 @@ def layers(m, bounds):
     }
 
 
-def produce(m, bounds, crs, out):
+def produce(m, bounds, crs, out, workers=1, observed=None):
     out.mkdir(parents=True, exist_ok=False)
-    data = layers(m, bounds)
+    data = layers(m, bounds, workers, observed)
     h, v = crs.sub_crs_list
     xy = sh.get_coordinates(sh.box(*bounds)).T
     tr = Transformer.from_crs(h, h.geodetic_crs, always_xy=True)
@@ -218,8 +290,13 @@ def produce(m, bounds, crs, out):
         sources=[s.meta["tile"] for s in m.stores],
         valid_cells={},
     )
-    for k, a in data.items():
+
+    def write(k):
+        a = data[k]
         export(out / (k + ".tif"), a, bounds, crs if k in ("dem", "dsm") else h)
+
+    _parallel(write, data, min(workers, len(data)))
+    for k, a in data.items():
         meta["valid_cells"][k] = int(np.isfinite(a).sum())
     (out / "survey.wkt").write_text(crs.to_wkt(pretty=True))
     (out / "grid.json").write_text(json.dumps(meta, indent=2))
@@ -231,6 +308,7 @@ if __name__ == "__main__":
     p.add_argument("cache", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("bounds", type=float, nargs=4)
+    p.add_argument("--workers", type=int, default=1)
     a = p.parse_args()
     m, c = survey(a.cache, a.bounds)
-    produce(m, a.bounds, c, a.out)
+    produce(m, a.bounds, c, a.out, a.workers)

@@ -11,6 +11,7 @@ from fast import Writer, put_mesh, unique_rows
 from roofer_score import cityseq, parse
 from partition import validate
 from reassemble import join
+from ordered import run_jobs, volume_lines
 from verify import topology, audit
 
 
@@ -111,12 +112,44 @@ def signature(obj, vertices):
     ).hexdigest()
 
 
-def run(root, eaves, native, scores, out, repeat=None):
+def _select(job):
+    uid, line, s, native_item, ref_hash, repeat = job
+    base = json.loads(line)
+    v, f, *_ = join(
+        [(np.array(t["xyz"]), np.array(t["faces"])) for t in base["pieces"]]
+    )
+    prior = base["TOTAL_M3"]
+    row = dict(PARENT_ID=uid, GROUP_KEY=base["GROUP_KEY"], v7_m3=prior)
+    try:
+        if native_item is None:
+            raise ValueError("missing")
+        obj, r = native_item
+        row["roof_hash"] = signature(obj, r)
+        row["matches_repeat"] = None if not repeat else row["roof_hash"] == ref_hash
+        if s["state"] == "ok" and row["matches_repeat"] is False:
+            raise ValueError("repeat_changed")
+        if s["state"] == "ok" and abs(float(s["e_volume"]) - prior) > 1e-5:
+            raise ValueError("stale_baseline")
+        v, f, vol = candidate(obj, r, v, f, prior, s, row)
+        row.update(source="ROOFER_V7BASE", decision="accepted")
+    except (
+        ValueError,
+        RuntimeError,
+        np.linalg.LinAlgError,
+        sh.errors.GEOSException,
+    ) as exc:
+        vol = prior
+        row.update(source="V7", decision=str(exc))
+    row["trial_m3"] = vol
+
+    return row, v, f
+
+
+def run(root, eaves, native, scores, out, repeat=None, workers=1):
     out.mkdir(parents=True, exist_ok=False)
     with (scores / "scores.csv").open() as f:
         qa = {r["PARENT_ID"]: r for r in csv.DictReader(f)}
-    with (eaves / "volumes.jsonl").open() as fp:
-        old = {o["PARENT_ID"]: o for o in map(json.loads, fp)}
+    old = volume_lines(eaves)
     if set(qa) != set(old):
         raise ValueError("parent mismatch")
     native_data = {uid: (obj, v) for uid, attr, obj, v in cityseq(native)}
@@ -138,47 +171,30 @@ def run(root, eaves, native, scores, out, repeat=None):
             w.field(k, "C", n)
         for k in ["VOL_M3", "V7_M3"]:
             w.field(k, "N", 22, 7)
-        for uid, base in old.items():
-            s = qa[uid]
-            v, f, *_ = join(
-                [(np.array(t["xyz"]), np.array(t["faces"])) for t in base["pieces"]]
+        jobs = (
+            (
+                uid,
+                line,
+                qa[uid],
+                native_data.pop(uid, None),
+                reference.get(uid),
+                repeat is not None,
             )
-            prior = base["TOTAL_M3"]
-            row = dict(PARENT_ID=uid, GROUP_KEY=base["GROUP_KEY"], v7_m3=prior)
-            try:
-                if uid not in native_data:
-                    raise ValueError("missing")
-                obj, r = native_data.pop(uid)
-                row["roof_hash"] = signature(obj, r)
-                row["matches_repeat"] = (
-                    None if repeat is None else row["roof_hash"] == reference.get(uid)
-                )
-                if s["state"] == "ok" and row["matches_repeat"] is False:
-                    raise ValueError("repeat_changed")
-                if s["state"] == "ok" and abs(float(s["e_volume"]) - prior) > 1e-5:
-                    raise ValueError("stale_baseline")
-                v, f, vol = candidate(obj, r, v, f, prior, s, row)
-                row.update(source="ROOFER_V7BASE", decision="accepted")
-            except (
-                ValueError,
-                RuntimeError,
-                np.linalg.LinAlgError,
-                sh.errors.GEOSException,
-            ) as exc:
-                vol = prior
-                row.update(source="V7", decision=str(exc))
-            row["trial_m3"] = vol
+            for uid, line in old.items()
+        )
+        for row, v, f in run_jobs(_select, jobs, workers):
             rows.append(row)
             put_mesh(w, v, f)
+            uid = row["PARENT_ID"]
             w.record(
                 uid,
                 uid,
-                base["GROUP_KEY"],
+                row["GROUP_KEY"],
                 row["source"],
                 "REVIEW",
                 row["decision"],
-                vol,
-                prior,
+                row["trial_m3"],
+                row["v7_m3"],
             )
     shutil.copyfile(root / "roofs.prj", out / "trial.prj")
     build.csvfile(out / "decisions.csv", rows)
@@ -197,4 +213,5 @@ if __name__ == "__main__":
     p.add_argument(
         "--repeat", type=Path, help="Require identical exported solids in a second run"
     )
+    p.add_argument("--workers", type=int, default=1)
     run(**vars(p.parse_args()))
