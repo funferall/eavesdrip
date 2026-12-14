@@ -1,0 +1,36 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db
+
+# Local point clouds and geoprocessing outputs
+*.[lL][aA][sSzZ]
+!fixture/Northampton-strip.laz
+*.gdb/
+*.shp
+*.shx
+*.dbf
+*.cpg
+*.prj
+*.sbn
+*.sbx
+*.shp.xml
+*.npy
+*.npz
+*.prof
+*.log
+*.zip
+
+# Working directories from START.md
+/demoCache/
+/demo/
+/cacheFull/
+/full/
+/sample/
+/baseline/
+/revised/
+/timings/
+/comparison.html
