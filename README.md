@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[Roofer 1.0 comparison and optional hybrid trial](ROOFER.md)
+
 Massachusetts LiDAR building reconstruction · Pilot 7
 
 [Volume-preserving roof smoothing and V7 results](PILOT7.md) · [Joint roof fitting and v6 results](PILOT6.md) · [Windows setup](START.md)
