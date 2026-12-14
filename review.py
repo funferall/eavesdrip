@@ -9,7 +9,7 @@ import shapely as sh
 from partition import graph_plan
 
 
-def generate(old, new, cache, out, arrange=False):
+def generate(old, new, cache, out, arrange=False, smooth=False):
     def read(name):
         with (new / name).open() as f:
             return [r for r in csv.DictReader(f) if r.get("decision") == "accepted"]
@@ -52,6 +52,55 @@ def generate(old, new, cache, out, arrange=False):
             for row in group:
                 if row not in rows:
                     rows.append(row)
+    if smooth:
+        arrange = True
+        eligible = [
+            r
+            for r in read("smooth_qa.csv")
+            if r["kind"] == "CORE"
+            and int(r["audit"]) >= 25
+            and 120 < float(r["edges_m"]) < 3000
+        ]
+
+        def reduction(r):
+            return (float(r["bends_old"]) - float(r["bends_new"])) / float(r["edges_m"])
+
+        eligible.sort(key=reduction, reverse=True)
+        rows = []
+        previous = sorted(
+            read("arrangement_qa.csv"),
+            key=lambda r: float(r.get("crease_after") or 0)
+            - float(r.get("crease_before") or 0),
+            reverse=True,
+        )[:6]
+        earlier = {
+            "a16d3dce09dcb70e45f7",
+            "4f0bc99dabee252aa304",
+            *(r["PARENT_ID"] for r in previous),
+        }
+        raised = {
+            r["PARENT_ID"] for r in read("smooth_qa.csv") if r["kind"] == "RAISED"
+        }
+        for group in [
+            sorted(
+                eligible,
+                key=lambda r: (float(r["flat_new"]) - float(r["flat_old"]))
+                / float(r["edges_m"]),
+                reverse=True,
+            )[:5],
+            eligible[:6],
+            [r for r in eligible if r["PARENT_ID"] in earlier],
+            [r for r in eligible if r["PARENT_ID"] in raised][:5],
+            eligible[len(eligible) // 2 : len(eligible) // 2 + 4],
+            sorted(
+                eligible,
+                key=lambda r: float(r["audit_new"]) - float(r["audit_old"]),
+                reverse=True,
+            )[:3],
+        ]:
+            for r in group:
+                if r not in rows:
+                    rows.append(r)
     if not rows:
         raise ValueError("No accepted candidates in this owner")
     ids = {r["PARENT_ID"] for r in rows}
@@ -84,12 +133,19 @@ def generate(old, new, cache, out, arrange=False):
 
             r["prior_fraction"] = aligned(target(a))
             r["final_fraction"] = aligned(part)
+        if smooth:
+            r.update(
+                strategy="smooth",
+                old_n=target(a)["attributes"]["ROOF_N"],
+                new_n=part["attributes"]["ROOF_N"],
+                caps=sum(t["attributes"]["KIND"] == "RAISED" for t in b["pieces"]),
+            )
         xyz = np.array(part["xyz"])
         n = part["attributes"]["ROOF_N"]
         ix = np.array(part["faces"])
         foot = graph_plan(xyz, ix[:n])
         center = (xyz.max(0) + xyz.min(0)) / 2
-        if pid:
+        if pid and not smooth:
             c = fit(xyz[len(xyz) // 2 :] - center)
             yaw = np.arctan2(c[0], c[1]) - 0.48
             span = np.linalg.norm(np.ptp(xyz[:, :2], axis=0))
@@ -139,7 +195,7 @@ def generate(old, new, cache, out, arrange=False):
                     lines=edges,
                     n=it["attributes"]["ROOF_N"],
                     hot=bool(
-                        (pid and it["attributes"]["PIECE_ID"] == pid)
+                        (pid and not smooth and it["attributes"]["PIECE_ID"] == pid)
                         or (arrange and it["attributes"]["KIND"] == "RAISED")
                     ),
                 )
@@ -197,6 +253,22 @@ def generate(old, new, cache, out, arrange=False):
                 "The survey informed the baseline and plane proposals. Audit points were reserved for scoring the later refits.",
             )
         )
+    if smooth:
+        template = (
+            template.replace("Whole-roof plane fitting", "Smoother roof planes")
+            .replace(" / &nbsp; 06", " / &nbsp; 07")
+            .replace("Prior roof  /  v5", "Prior roof  /  v6")
+            .replace("Joint fit  /  v6", "Smoothed  /  v7")
+            .replace('id="folds" checked', 'id="folds"')
+            .replace(
+                "Use the wheel to zoom or the arrows to browse.",
+                "Use the arrows to browse.",
+            )
+            .replace(
+                "The gallery includes both improved and worsened audit results.",
+                "The gallery includes large gains, typical reductions and cases with increased error. The statistics describe the main roof. Both views use flat shading.",
+            )
+        )
     out.write_text(
         template.replace(
             "/*EXAMPLES*/", json.dumps(examples, separators=(",", ":"), allow_nan=False)
@@ -210,4 +282,5 @@ if __name__ == "__main__":
     for name in ("old", "new", "cache", "out"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--arrange", action="store_true")
+    parser.add_argument("--smooth", action="store_true")
     generate(**vars(parser.parse_args()))

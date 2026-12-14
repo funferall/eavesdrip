@@ -61,7 +61,7 @@ def run(path):
                 "--workers",
                 3,
                 "--walls",
-                "--arrange",
+                "--smooth",
                 "--contacts",
             )
             invoke("verify.py", d / (name + "Results"))

@@ -15,7 +15,7 @@ const $=s=>document.getElementById(s),fmt=(x,d=1)=>Number(x).toFixed(d);
 let index=0,e,yaw,tilt,scale,span;
 
 let offset=[0,0,0];
-function form(r){if(r.strategy)return r.strategy==="full"?"Whole roof":Number(r.caps)?"Host with projections":"Selective fit";return r.form?({GABLE:'Gabled projection',MONOPITCH:'Single-slope projection',LEVEL:'Near-level projection'})[r.form]:'Main roof'}
+function form(r){if(r.strategy==="smooth")return Number(r.caps)?"With projections":"Main roof";if(r.strategy)return r.strategy==="full"?"Whole roof":Number(r.caps)?"Host with projections":"Selective fit";return r.form?({GABLE:'Gabled projection',MONOPITCH:'Single-slope projection',LEVEL:'Near-level projection'})[r.form]:'Main roof'}
 D.forEach((o,i)=>$('select').add(new Option(String(i+1).padStart(2,'0')+'  /  '+form(o.r),i)));
 function load(i){
 index=(i+D.length)%D.length;e=D[index];$('select').value=index;
@@ -31,8 +31,18 @@ if(r.strategy){
 $('note').textContent=r.strategy==='full'?'A common pitch connects the fitted planes. The spread in pitch across the main faces fell from '+fmt(r.pitch_spread_old,2)+'° to '+fmt(r.pitch_spread_new,2)+'°.':'Roof area sharing an edge with a face within 0.5° changed from '+fmt(r.prior_fraction*100)+'% to '+fmt(r.final_fraction*100)+'%. '+(Number(r.caps)?'Existing projection joins are preserved.':'Unsupported portions retain their local geometry.');
 $('note').textContent+=' Yellow lines mark ridges and purple lines mark valleys. The overlay shows through the model.';
 }
+if(r.strategy==="smooth"){
+ const share=k=>fmt(100*r[k]/r.edges_m,0)+'%';
+ $('aN').textContent=share("flat_old")+' nearly flat joins';
+ $('bN').textContent=share("flat_new")+' nearly flat joins';
+ $('name').textContent=fmt(100*(1-r.bends_new/r.bends_old),0)+'% less rippling';
+ $('note').textContent='Length of internal edges with a 2° to 25° bend fell from '+fmt(r.bends_old,0)+' to '+fmt(r.bends_new,0)+' m. Nearly flat joins differ by at most 0.5°, measured by edge length. Yellow shows ridges and purple shows valleys when enabled.';
+}
 $('stat').textContent=fmt(r.audit_old*100,1)+' → '+fmt(r.audit_new*100,1)+' cm';
 $('detail').textContent='Mean absolute height difference at '+r.audit+' class 6 points across the original '+(r.form?'projection.':'roof interior.')+' Parent volume changed from '+fmt(e.old,2)+' to '+fmt(e.new,2)+' m³.';
+if(r.strategy==="smooth"){
+ $('detail').textContent='Mean absolute height difference at '+r.audit+' class 6 returns on the main roof. Parent volume '+fmt(e.new,2)+' m³, unchanged at this precision.';
+}
 $('key').textContent='Parent '+e.id+(r.PIECE_ID?'  /  Piece '+r.PIECE_ID:'');
 reset()}
 function reset(){offset=[0,0,0];yaw=e.yaw;tilt=.69;span=e.span;scale=e.r.strategy?1.25:1;render()}

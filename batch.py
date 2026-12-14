@@ -63,7 +63,14 @@ def run():
         action="store_true",
         help="Try joint roof planes on eligible parents. Includes --regularize.",
     )
+    parser.add_argument(
+        "--smooth",
+        action="store_true",
+        help="Denoise roof facets with fixed joins and volume. Includes --arrange.",
+    )
     opt = parser.parse_args()
+    if getattr(opt, "smooth", False):
+        opt.arrange = True
     if getattr(opt, "arrange", False):
         opt.regularize = True
     if getattr(opt, "regularize", False):
@@ -103,6 +110,7 @@ def run():
                 "build",
                 "regularize",
                 "arrangement",
+                "smooth",
                 "share",
                 "fast",
                 "tiles",

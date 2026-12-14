@@ -27,6 +27,7 @@ def main():
     p.add_argument("--grid", type=int, default=2)
     p.add_argument("--halo", type=int, default=250)
     p.add_argument("--repeat", type=int, default=1)
+    p.add_argument("--smooth", action="store_true")
     p.add_argument("--arrange", action="store_true")
     p.add_argument("--gpus", nargs="+", type=int)
     a = p.parse_args()
@@ -55,7 +56,11 @@ def main():
                 str(a.grid),
                 "--halo",
                 str(a.halo),
-                "--arrange" if a.arrange else "--regularize",
+                (
+                    "--smooth"
+                    if a.smooth
+                    else "--arrange" if a.arrange else "--regularize"
+                ),
                 "--planes",
                 *options,
             ]

@@ -406,6 +406,7 @@ def process(meta, allmeta, args, xp):
             folder / "architecture",
             getattr(args, "regularize", False),
             getattr(args, "arrange", False),
+            getattr(args, "smooth", False),
         )
     if getattr(args, "walls", False) and objects:
         from walls import run as audit_walls
@@ -490,7 +491,14 @@ def main():
         action="store_true",
         help="Try joint roof planes on eligible parents. Includes --regularize.",
     )
+    run.add_argument(
+        "--smooth",
+        action="store_true",
+        help="Denoise roof facets with fixed joins and volume. Includes --arrange.",
+    )
     args = parser.parse_args()
+    if getattr(args, "smooth", False):
+        args.arrange = True
     if getattr(args, "arrange", False):
         args.regularize = True
     if getattr(args, "regularize", False):

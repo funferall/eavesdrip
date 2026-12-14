@@ -1,10 +1,10 @@
 # Eavesdrip
 
-Massachusetts LiDAR building reconstruction · Pilot 6
+Massachusetts LiDAR building reconstruction · Pilot 7
 
-[Joint roof fitting and v6 results](PILOT6.md) · [Windows setup](START.md)
+[Volume-preserving roof smoothing and V7 results](PILOT7.md) · [Joint roof fitting and v6 results](PILOT6.md) · [Windows setup](START.md)
 
-Use `--arrange` for the experimental whole-roof solver. It includes the earlier regularization, protects linked pieces and leaves baseline commands unchanged. Run `roof_lines.py` on the final architecture folder for 3D ridge and valley segments.
+Use `--smooth` for joint fitting followed by edge-preserving roof denoising. Use `--arrange` for the experimental whole-roof solver. It includes the earlier regularization, protects linked pieces and leaves baseline commands unchanged. Run `roof_lines.py` on the final architecture folder for 3D ridge and valley segments.
 
 **Start with [START.md](START.md) for the v5 workflow, CPU and GPU benchmark, and linked outputs.** The earlier version notes below document the baseline stages.
 
