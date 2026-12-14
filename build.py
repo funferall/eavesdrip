@@ -10,7 +10,7 @@ for v in (
 ):
     os.environ[v] = "1"
 os.environ.setdefault("RAYON_NUM_THREADS", "3")
-import csv, json, time, argparse, multiprocessing as mp, hashlib, traceback
+import csv, json, time, argparse, multiprocessing as mp, hashlib, traceback, gc
 from pathlib import Path
 import shapefile
 import numpy as np
@@ -401,7 +401,12 @@ def task(meta):
 def task_near(job):
     """One owner with the cached neighbours it can see. Used by batch.py."""
     meta, nearby = job
-    return process(meta, nearby, ARGS, XP)
+    result = process(meta, nearby, ARGS, XP)
+    # The pool outlives this owner and batch.py may then delete its tiles.
+    # Windows cannot delete a file that is still mapped, so release any
+    # memory-mapped points held by reference cycles now.
+    gc.collect()
+    return result
 
 
 def main():
