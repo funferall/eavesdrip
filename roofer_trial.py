@@ -89,6 +89,8 @@ def hidden(xy, tree, disks):
 def native(a):
     a.out.mkdir(parents=True, exist_ok=False)
     cmd = [str(a.exe.resolve()), "--id-attribute", "BID", "--lod22", "-j", str(a.jobs)]
+    if getattr(a, "keep_outline", False):
+        cmd += ["--no-clip-terrain"]
     if a.retry:
         cmd += ["--no-clear-insufficient"]
     if a.precise:
@@ -209,6 +211,11 @@ if __name__ == "__main__":
             c.add_argument("--jobs", type=int, default=4)
             if fn == native:
                 c.add_argument("exe", type=Path)
+                c.add_argument(
+                    "--keep-outline",
+                    action="store_true",
+                    help="Disable ground clipping of LiDAR roofprints",
+                )
                 c.add_argument("cloud", type=Path, nargs="+")
                 c.add_argument(
                     "--retry",
