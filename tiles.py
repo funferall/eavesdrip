@@ -1,7 +1,7 @@
 """Two-pass tile cache. One inventory of non-overlapping LAS/LAZ files per CRS."""
 
 from pathlib import Path
-import json, os, tempfile
+import json, os, tempfile, queue, threading
 import numpy as np
 import laspy
 import shapely as sh
@@ -11,6 +11,47 @@ BLOCK = 16
 
 def jsondump(path, obj):
     Path(path).write_text(json.dumps(obj, indent=2, allow_nan=False), encoding="utf8")
+
+
+def ahead(chunks):
+    """Iterate chunks while a thread decodes the next one. LAZ decoding
+    releases the GIL for much of its work, so it overlaps the caller's
+    conversion. The order is unchanged."""
+    out = queue.Queue(maxsize=1)
+    stop = threading.Event()
+
+    def send(item):
+        while not stop.is_set():
+            try:
+                out.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def produce():
+        try:
+            for part in chunks:
+                if not send((True, part)):
+                    return
+            send((True, None))
+        except BaseException as e:
+            send((False, e))
+
+    worker = threading.Thread(target=produce, daemon=True)
+    worker.start()
+    try:
+        while True:
+            ok, part = out.get()
+            if not ok:
+                raise part
+            if part is None:
+                return
+            yield part
+    finally:
+        # Let the decoder finish before the caller closes the file.
+        stop.set()
+        worker.join()
 
 
 def stage_one(args):
@@ -75,7 +116,7 @@ def stage_one(args):
         size = np.ceil((b[2:] - lo + 1) / BLOCK).astype(int)
         counts = np.zeros(256, dtype="int64")
         pieces = []
-        for part in reader.chunk_iterator(1_000_000):
+        for part in ahead(reader.chunk_iterator(1_000_000)):
             c = np.asarray(part.classification)
             counts += np.bincount(c, minlength=256)
             use = ((c >= 1) & (c <= 6)) & (np.asarray(part.withheld) == 0)

@@ -9,6 +9,9 @@ for v in (
     "NUMEXPR_NUM_THREADS",
 ):
     os.environ[v] = "1"
+# LAZ decoding threads per process. "build.py stage" spreads all cores over
+# its workers unless the variable was set by the user.
+RAYON_DEFAULT = "RAYON_NUM_THREADS" not in os.environ
 os.environ.setdefault("RAYON_NUM_THREADS", "3")
 import csv, json, time, argparse, multiprocessing as mp, hashlib, traceback, gc
 from pathlib import Path
@@ -465,6 +468,11 @@ def main():
         if args.bounds and len(files) > 1:
             parser.error("use --bounds per tile")
         jobs = [(s, args.cache, args.epsg, args.bounds) for s in files]
+        if RAYON_DEFAULT:
+            # Decoded points are the same for any thread count.
+            os.environ["RAYON_NUM_THREADS"] = str(
+                max(1, (os.cpu_count() or 4) // min(args.workers, len(files)))
+            )
         with ctx.Pool(args.workers) as pool:
             for res in pool.imap_unordered(stage_one, jobs):
                 print(res, flush=True)
