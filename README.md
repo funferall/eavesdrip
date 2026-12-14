@@ -126,7 +126,7 @@ Replace the paths and stem names with your delivery. The cache uses integer mill
 & $python verify.py D:\Work\Cpu
 ```
 
-`--grid 2` assigns four subwindows of a single core to separate workers. Each has its own result folder and reads a halo. Omit this option for one output per source tile. With `--tiles` omitted every staged tile becomes an owner.
+`--grid 2` assigns four subwindows of a single core to separate workers. Each has its own result folder and reads a halo. Omit this option for one output per source tile. With `--tiles` omitted every staged tile becomes an owner. With more than one worker, the workers also share per-building work: fitting, contact checks, partitions and the read-back audits. A worker waiting on its own window, or with no window left, takes buildings from the others. The slowest window no longer sets the run time, and one owner without `--grid` still uses every worker. Results come back in their original order, so outputs are identical for any worker count.
 
 ### Four NVIDIA A10Gs
 
@@ -141,7 +141,7 @@ nvidia-smi
 & $python summarize.py D:\Work\Gpu
 ```
 
-Each GPU process handles one owner or window at a time. GPU work covers coarse occupancy dilation and scoring RANSAC hypotheses. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. This prototype has been exercised on CPU only. Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. One owner without subdivision uses one worker.
+Each GPU process handles one owner or window at a time. GPU work covers coarse occupancy dilation and scoring RANSAC hypotheses. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. This prototype has been exercised on CPU only. Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. Workers share per-building jobs, so one owner without subdivision still uses every worker.
 
 ### Bounded batches for a large inventory
 
@@ -151,7 +151,7 @@ Each GPU process handles one owner or window at a time. GPU work covers coarse o
 & $python summarize.py D:\Work\Models
 ```
 
-First test a few owners by appending `--tiles StemA StemB StemC StemD` to the batch command. It still reads the inventory to select neighbors. For CPU, replace the GPU option and its device numbers with `--workers 4`. One batch may need more than four cached tiles because of context. The runner orders nearby owners together, retains shared neighbors, then removes only temporary files it generated. A neighbor can be decoded again later. Temporary cache files are removed at normal exit. Re-stage your sample block to create viewers.
+First test a few owners by appending `--tiles StemA StemB StemC StemD` to the batch command. It still reads the inventory to select neighbors. For CPU, replace the GPU option and its device numbers with `--workers 4`. The runner keeps one reconstruction pool for the whole run and stages neighbors in a second pool while owners are processed. Owners follow a Hilbert curve, and each starts as soon as its own neighbors are staged, so a slow tile does not hold up the others. `--batch-size` is the number of owners admitted ahead of reconstruction; it is raised to at least the workers plus the staging workers. A staged tile stays in scratch until no remaining owner needs it. `--cache-tiles` (default 32) caps the staged tiles; above the cap the tile needed furthest in the future is removed first and decoded again later. Allow about 20 bytes per retained point per cached tile, roughly 0.8 GB for a dense 1.5 km tile. Staging and reconstruction now overlap, so plan memory for both pools at once: a 40 million point tile needs about 2.6 GB per staging worker. Each owner sees the same neighbors as before, so results do not depend on these settings. Only temporary files the runner generated are removed, and the temporary cache is removed at normal exit. Re-stage your sample block to create viewers.
 
 An unchanged batch can resume by repeating the command. Only completed owner directories with a summary are skipped. The manifest checks code, settings, input paths, sizes and modification times. Keep the inventory fixed. Use a new output root if any source, algorithm, GPU selection or halo changes. Run a single coordinator per output root. Interrupted runs can leave temporary directories prefixed with pending- or lidar-cache-. Inspect those separately. Direct build.py runs intentionally refuse to overwrite populated folders.
 

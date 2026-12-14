@@ -5,6 +5,7 @@ import shapely as sh
 from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 import contourpy
+from fast import median
 
 
 def coarse(xy, extent, xp=np):
@@ -64,9 +65,10 @@ def regularize(ring, points):
         if good.sum() < 10:
             continue
         s = lateral[good]
-        if abs(np.median(s)) < 0.16:
+        centre = median(s)
+        if abs(centre) < 0.16:
             continue
-        sign = np.sign(np.median(s))
+        sign = np.sign(centre)
         adjust = sign * (np.quantile(s * sign, 0.035) - 0.04)
         offsets[i] += np.clip(adjust, -0.23, 0.23)
     out = a.copy()

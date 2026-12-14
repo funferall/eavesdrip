@@ -1,7 +1,7 @@
 """Two-pass tile cache. One inventory of non-overlapping LAS/LAZ files per CRS."""
 
 from pathlib import Path
-import json, os, tempfile
+import json, os, tempfile, queue, threading
 import numpy as np
 import laspy
 import shapely as sh
@@ -11,6 +11,47 @@ BLOCK = 16
 
 def jsondump(path, obj):
     Path(path).write_text(json.dumps(obj, indent=2, allow_nan=False), encoding="utf8")
+
+
+def ahead(chunks):
+    """Iterate chunks while a thread decodes the next one. LAZ decoding
+    releases the GIL for much of its work, so it overlaps the caller's
+    conversion. The order is unchanged."""
+    out = queue.Queue(maxsize=1)
+    stop = threading.Event()
+
+    def send(item):
+        while not stop.is_set():
+            try:
+                out.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def produce():
+        try:
+            for part in chunks:
+                if not send((True, part)):
+                    return
+            send((True, None))
+        except BaseException as e:
+            send((False, e))
+
+    worker = threading.Thread(target=produce, daemon=True)
+    worker.start()
+    try:
+        while True:
+            ok, part = out.get()
+            if not ok:
+                raise part
+            if part is None:
+                return
+            yield part
+    finally:
+        # Let the decoder finish before the caller closes the file.
+        stop.set()
+        worker.join()
 
 
 def stage_one(args):
@@ -36,7 +77,13 @@ def stage_one(args):
     dest.mkdir(parents=True, exist_ok=True)
     from pyproj import CRS
 
-    with laspy.open(src) as reader:
+    # Layered LAZ (point formats 6-10) can skip GPS time, intensity, scan angle,
+    # user data, colour and extra bytes. Other files ignore the selection.
+    DS = laspy.DecompressionSelection
+    wanted = (
+        DS.XY_RETURNS_CHANNEL | DS.Z | DS.CLASSIFICATION | DS.FLAGS | DS.POINT_SOURCE_ID
+    )
+    with laspy.open(src, decompression_selection=wanted) as reader:
         hdr = reader.header
         crs = hdr.parse_crs()
         if crs and any(
@@ -69,7 +116,7 @@ def stage_one(args):
         size = np.ceil((b[2:] - lo + 1) / BLOCK).astype(int)
         counts = np.zeros(256, dtype="int64")
         pieces = []
-        for part in reader.chunk_iterator(1_000_000):
+        for part in ahead(reader.chunk_iterator(1_000_000)):
             c = np.asarray(part.classification)
             counts += np.bincount(c, minlength=256)
             use = ((c >= 1) & (c <= 6)) & (np.asarray(part.withheld) == 0)
@@ -87,6 +134,10 @@ def stage_one(args):
         del pieces
         keys = (P[:, 1] // (1000 * BLOCK)) * int(size[0]) + (P[:, 0] // (1000 * BLOCK))
         offsets = np.r_[0, np.bincount(keys, minlength=int(size.prod())).cumsum()]
+        # A stable sort is a unique permutation. NumPy radix-sorts 16-bit keys,
+        # which covers tiles up to about 4 km square.
+        if size.prod() <= 2**16:
+            keys = keys.astype(np.uint16)
         sort = np.argsort(keys, kind="stable")
         # Chunk permutation to keep peak memory bounded.
         path = dest / "points.npy"
@@ -136,19 +187,28 @@ class Store:
         rows = []
         for r in range(j, J):
             a = self.P[self.index[r * self.nx + i] : self.index[r * self.nx + I]]
-            if roof:
-                a = a[a[:, 3] == 6, :2]
-            elif not facade:
-                a = a[(a[:, 3] == 2) | (a[:, 3] == 5) | (a[:, 3] == 6), :4]
             if not len(a):
                 continue
-            q = a.astype(float)
-            q[:, :2] = q[:, :2] * 0.001 + self.lo
-            if not roof:
-                q[:, 2] *= 0.001
-            good = (q[:, 0] >= x) & (q[:, 1] >= y) & (q[:, 0] <= X) & (q[:, 1] <= Y)
-            if good.any():
-                rows.append(q[good])
+            # Filter on a contiguous copy of the class column, then convert
+            # only the retained rows. Values are identical to a full conversion.
+            c = np.ascontiguousarray(a[:, 3])
+            if roof:
+                a = a[c == 6, :2]
+            elif not facade:
+                a = a[(c == 2) | (c == 5) | (c == 6), :4]
+            if not len(a):
+                continue
+            xy = a[:, :2] * 0.001 + self.lo
+            good = (xy[:, 0] >= x) & (xy[:, 1] >= y) & (xy[:, 0] <= X) & (xy[:, 1] <= Y)
+            if not good.any():
+                continue
+            if roof:
+                rows.append(xy[good])
+                continue
+            q = a[good].astype(float)
+            q[:, :2] = xy[good]
+            q[:, 2] *= 0.001
+            rows.append(q)
         return rows
 
 

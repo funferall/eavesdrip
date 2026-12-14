@@ -41,7 +41,7 @@ With CuPy installed, compare CPU and GPU on the same staged owner. The command b
 & $py benchmark.py cacheFull USGS_LPC_MA_Western_B24_18TXM694687 timings --workers 4 --grid 2 --gpus 0 1 2 3 --repeat 3
 ```
 
-For a nonoverlapping project with at least four owners, batch.py schedules one tile per worker with neighbors. Keep one CRS and acquisition per inventory. Choose fresh output and fast local scratch directories. Add --tiles and four actual stems to limit a pilot while keeping all neighbors available. Choose the worker settings based on measured throughput. GPUs accelerate plane hypothesis scoring in the original roof fit. CPU handles outline recovery, spatial queries, regularization, topology and export. The --planes layer describes the upstream mesh and is optional. Omit it when only finished solids are required.
+For a nonoverlapping project with at least four owners, batch.py schedules one tile per worker with neighbors, staging ahead of reconstruction. See the batch section of README.md for --cache-tiles and memory. Keep one CRS and acquisition per inventory. Choose fresh output and fast local scratch directories. Add --tiles and four actual stems to limit a pilot while keeping all neighbors available. Choose the worker settings based on measured throughput. GPUs accelerate plane hypothesis scoring in the original roof fit. CPU handles outline recovery, spatial queries, regularization, topology and export. The --planes layer describes the upstream mesh and is optional. Omit it when only finished solids are required.
 
 ```powershell
 & $py batch.py D:\Lidar\OneProject --scratch D:\Work\Scratch --out D:\Work\V5 --batch-size 4 --stage-workers 2 --gpus 0 1 2 3 --halo 250 --regularize

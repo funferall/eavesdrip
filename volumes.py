@@ -3,7 +3,8 @@
 import build
 from pathlib import Path
 import hashlib, argparse, json, csv
-from collections import Counter
+from collections import Counter, deque
+import share
 from contextlib import ExitStack
 import shapefile
 import shapely as sh
@@ -133,10 +134,38 @@ def schema(w):
     w.field("OVERHANG", "C", 12)
 
 
+def divide(job):
+    """Partition one parent and optionally regularize it. Any worker may run
+    this. Returns the partition with the feature and roof QA rows it adds."""
+    obj, q, step, epsg, row, regularize = job
+    logs, planes = [], []
+    parts, cuts, meta, v, f, diag = prepare(obj, q, step, epsg)
+    meta.update(STATUS=row["status"], METHOD=row["method"])
+    if regularize:
+        from regularize import improve
+
+        old_hash = meta["SHELL_HASH"]
+        v, f = improve(parts, q, meta, v, f, logs, planes)
+        diag["refined"] = int(meta["SHELL_HASH"] != old_hash)
+        if diag["refined"]:
+            diag["interfaces"] = (sum(len(it["f"]) for it in parts) - len(f)) // 2
+        diag.update(delta_m3=meta["TOTAL_M3"] - diag["prior_m3"])
+    return parts, cuts, meta, v, f, diag, logs, planes
+
+
+def check(job):
+    """Audit one written layer, or rebuild parents from pieces. Any worker may run this."""
+    import verify
+
+    name, dest, count = job
+    if name == "roundtrip":
+        return rebuild(dest / "pieces.shp")
+    return verify.audit(dest, set(), count_override=count, layer=name)
+
+
 def run(folders, cache, dest, regularize=False):
     logs = []
     planes = []
-    import verify
 
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=False)
@@ -196,7 +225,9 @@ def run(folders, cache, dest, regularize=False):
                 for r in csv.DictReader(stepfile.open())
                 if r.get("status") == "PARTS"
             }
-            with (folder / "meshes.jsonl").open() as source:
+            local = deque()
+
+            def pending(source):
                 for obj in map(json.loads, source):
                     uid = obj["id"]
                     row = data[uid]
@@ -205,21 +236,17 @@ def run(folders, cache, dest, regularize=False):
                     seen.add(uid)
                     xy = np.array(obj["xyz"])[:, :2]
                     q = m.query(np.r_[xy.min(0), xy.max(0)])
-                    parts, cuts, meta, v, f, diag = prepare(
-                        obj, q, steps.get(uid), epsg
-                    )
-                    meta.update(STATUS=row["status"], METHOD=row["method"])
-                    if regularize:
-                        from regularize import improve
+                    local.append((uid, row))
+                    yield obj, q, steps.get(uid), epsg, row, regularize
 
-                        old_hash = meta["SHELL_HASH"]
-                        v, f = improve(parts, q, meta, v, f, logs, planes)
-                        diag["refined"] = int(meta["SHELL_HASH"] != old_hash)
-                        if diag["refined"]:
-                            diag["interfaces"] = (
-                                sum(len(it["f"]) for it in parts) - len(f)
-                            ) // 2
-                        diag.update(delta_m3=meta["TOTAL_M3"] - diag["prior_m3"])
+            with (folder / "meshes.jsonl").open() as source:
+                # Buildings may be divided in other workers; results return in order.
+                for parts, cuts, meta, v, f, diag, found, fits in share.imap(
+                    divide, pending(source)
+                ):
+                    uid, row = local.popleft()
+                    logs.extend(found)
+                    planes.extend(fits)
                     emit(parents, meta, v, f)
                     parent_rows.append(
                         dict(
@@ -293,13 +320,14 @@ def run(folders, cache, dest, regularize=False):
             roofs=Counter(r["decision"] for r in planes),
         )
     if parent_rows:
-        report["pieces"] = verify.audit(
-            dest, set(), count_override=len(piece_rows), layer="pieces"
-        )
-        report["parents"] = verify.audit(
-            dest, set(), count_override=len(parent_rows), layer="parents"
-        )
-        report["roundtrip"] = rebuild(dest / "pieces.shp")
+        # Three independent read-back checks of the finished layers.
+        checks = [
+            ("pieces", dest, len(piece_rows)),
+            ("parents", dest, len(parent_rows)),
+            ("roundtrip", dest, None),
+        ]
+        for (name, _, _), result in zip(checks, share.imap(check, checks)):
+            report[name] = result
     jsondump(dest / "report.json", report)
     print(report, flush=True)
 

@@ -2,7 +2,8 @@
 
 from pathlib import Path
 import json, argparse
-import build
+from collections import deque
+import build, share
 import numpy as np
 import shapely as sh
 from shapely.ops import split
@@ -12,6 +13,7 @@ from scipy.spatial import cKDTree
 from scipy.ndimage import maximum_filter1d
 from tiles import Mosaic, jsondump
 from roofs import reconstruct, fit, design, predict
+from fast import median
 
 
 def detect(p, q):
@@ -73,15 +75,13 @@ def detect(p, q):
             if chord.geom_type != "LineString" or chord.length < 4.5:
                 continue
             start, end = np.asarray(chord.coords)[[0, -1]]
-            if any(
-                min(
-                    np.linalg.norm(pair - [start, end], axis=1).max(),
-                    np.linalg.norm(pair - [end, start], axis=1).max(),
-                )
-                < 0.23
-                for pair in tested
-            ):
-                continue
+            if tested:
+                # Skip a chord within 23 cm of one already tested, either direction.
+                pairs = np.array(tested)
+                fwd = np.linalg.norm(pairs - np.array([start, end]), axis=2).max(1)
+                rev = np.linalg.norm(pairs - np.array([end, start]), axis=2).max(1)
+                if (np.minimum(fwd, rev) < 0.23).any():
+                    continue
             tested.append(np.array([start, end]))
             xy = q[:, :2] - start
             t = xy @ along
@@ -96,6 +96,11 @@ def detect(p, q):
             need = max(4, int(np.ceil(0.70 * nb)))
             if len(z) < need * 12:
                 continue
+            # Strips beside the line on each side. They do not depend on the bin.
+            strips = [
+                ((sign * across > 0.09) & (sign * across < 0.73), sign * across > 0.76)
+                for sign in (-1, 1)
+            ]
             for bin_id, h in enumerate(
                 np.linspace(0.5, nb - 0.5, nb) * chord.length / nb
             ):
@@ -103,17 +108,15 @@ def detect(p, q):
                     break
                 inbin = abs(t - h) < 0.50 * chord.length / nb
                 sides = []
-                for sign in (-1, 1):
-                    near = inbin & (sign * across > 0.09) & (sign * across < 0.73)
-                    outer = inbin & (sign * across > 0.76)
+                for close, far_side in strips:
+                    near = inbin & close
+                    outer = inbin & far_side
                     if near.sum() < 3 or outer.sum() < 3:
                         break
-                    inner = np.median(z[near])
-                    back = np.median(z[outer])
-                    if (
-                        abs(back - inner) > 0.85
-                        or np.median(abs(z[near] - inner)) > 0.29
-                    ):
+                    zn = z[near]
+                    inner = median(zn)
+                    back = median(z[outer])
+                    if abs(back - inner) > 0.85 or median(abs(zn - inner)) > 0.29:
                         break
                     sides.append((inner, back))
                 if len(sides) != 2:
@@ -231,6 +234,44 @@ def partition(uid, p, q, r, v, f, n, oldvol):
     return out
 
 
+def examine(job):
+    """Detect a step in one building and try to split it there. Any worker may
+    run this. Returns None without a step line, else the row and the parts,
+    with None for parts when the split failed."""
+    uid, p, q, line, volume, o = job
+    r = detect(p, q[:, :3])
+    if r is None:
+        return None
+    obj = json.loads(line)
+    if obj["id"] != uid:
+        raise ValueError("unexpected order")
+    v = np.array(obj["xyz"])
+    v[:, :2] -= o
+    r.update(id=uid, base_m3=volume, status="REVIEW")
+    try:
+        alt = partition(
+            uid,
+            p,
+            q,
+            r,
+            v,
+            np.array(obj["faces"]),
+            obj["roof_faces"],
+            volume,
+        )
+    except (
+        ValueError,
+        RuntimeError,
+        sh.errors.GEOSException,
+        np.linalg.LinAlgError,
+    ) as e:
+        r["status"] = "LINE_ONLY"
+        r["reason"] = str(e)
+        return r, None
+    r["status"] = "PARTS"
+    return r, alt
+
+
 def run(folder, cache):
     import verify, time
 
@@ -254,67 +295,49 @@ def run(folder, cache):
     epsg = summary["owner"]["epsg"]
     rows = []
     solids = []
+    local = deque()
     with shapefile.Reader(str(folder / "outlines.shp")) as src, (
         folder / "meshes.jsonl"
     ).open() as stream, (dest / "part_meshes.jsonl").open("w") as sc:
-        for rec, line in zip(src.iterShapeRecords(), stream, strict=True):
-            meta = rec.record
-            uid = meta.BID
-            if meta.AREA_M2 < 75:
+
+        def pending():
+            for rec, line in zip(src.iterShapeRecords(), stream, strict=True):
+                meta = rec.record
+                uid = meta.BID
+                if meta.AREA_M2 < 75:
+                    continue
+                p = sh.geometry.shape(rec.shape.__geo_interface__)
+                o = np.floor(p.bounds[:2])
+                q = m.query(p.bounds)
+                q = q[q[:, 3] == 6]
+                q[:, :2] -= o
+                q = q[np.lexsort((q[:, 2], q[:, 1], q[:, 0]))]
+                p = translate(p, *(-o))
+                local.append((uid, o))
+                yield uid, p, q, line, meta.VOL_M3, o
+
+        # Buildings may be examined in other workers; results return in order.
+        for found in share.imap(examine, pending()):
+            uid, o = local.popleft()
+            if found is None:
                 continue
-            p = sh.geometry.shape(rec.shape.__geo_interface__)
-            o = np.floor(p.bounds[:2])
-            q = m.query(p.bounds)
-            q = q[q[:, 3] == 6]
-            q[:, :2] -= o
-            q = q[np.lexsort((q[:, 2], q[:, 1], q[:, 0]))]
-            p = translate(p, *(-o))
-            r = detect(p, q[:, :3])
-            if r is None:
-                continue
-            obj = json.loads(line)
-            if obj["id"] != uid:
-                raise ValueError("unexpected order")
-            v = np.array(obj["xyz"])
-            v[:, :2] -= o
-            r.update(id=uid, base_m3=meta.VOL_M3, status="REVIEW")
-            try:
-                alt = partition(
-                    uid,
-                    p,
-                    q,
-                    r,
-                    v,
-                    np.array(obj["faces"]),
-                    obj["roof_faces"],
-                    meta.VOL_M3,
-                )
-            except (
-                ValueError,
-                RuntimeError,
-                sh.errors.GEOSException,
-                np.linalg.LinAlgError,
-            ) as e:
-                r["status"] = "LINE_ONLY"
-                r["reason"] = str(e)
-            else:
-                r["status"] = "PARTS"
-                for data, poly, V, F, N in alt:
-                    V[:, :2] += o
-                    solids.append((data, translate(poly, *o), V, F, N))
-                    sc.write(
-                        json.dumps(
-                            dict(
-                                id=data["id"],
-                                parent=uid,
-                                xyz=V.round(5).tolist(),
-                                faces=F.tolist(),
-                                roof_faces=N,
-                            ),
-                            separators=(",", ":"),
-                        )
-                        + "\n"
+            r, alt = found
+            for data, poly, V, F, N in alt or ():
+                V[:, :2] += o
+                solids.append((data, translate(poly, *o), V, F, N))
+                sc.write(
+                    json.dumps(
+                        dict(
+                            id=data["id"],
+                            parent=uid,
+                            xyz=V.round(5).tolist(),
+                            faces=F.tolist(),
+                            roof_faces=N,
+                        ),
+                        separators=(",", ":"),
                     )
+                    + "\n"
+                )
             a, b = np.asarray(r.pop("line").coords)[[0, -1]] + o
             r.update(x1=a[0], y1=a[1], x2=b[0], y2=b[1])
             rows.append(r)
