@@ -36,7 +36,13 @@ def stage_one(args):
     dest.mkdir(parents=True, exist_ok=True)
     from pyproj import CRS
 
-    with laspy.open(src) as reader:
+    # Layered LAZ (point formats 6-10) can skip GPS time, intensity, scan angle,
+    # user data, colour and extra bytes. Other files ignore the selection.
+    DS = laspy.DecompressionSelection
+    wanted = (
+        DS.XY_RETURNS_CHANNEL | DS.Z | DS.CLASSIFICATION | DS.FLAGS | DS.POINT_SOURCE_ID
+    )
+    with laspy.open(src, decompression_selection=wanted) as reader:
         hdr = reader.header
         crs = hdr.parse_crs()
         if crs and any(
@@ -87,6 +93,10 @@ def stage_one(args):
         del pieces
         keys = (P[:, 1] // (1000 * BLOCK)) * int(size[0]) + (P[:, 0] // (1000 * BLOCK))
         offsets = np.r_[0, np.bincount(keys, minlength=int(size.prod())).cumsum()]
+        # A stable sort is a unique permutation. NumPy radix-sorts 16-bit keys,
+        # which covers tiles up to about 4 km square.
+        if size.prod() <= 2**16:
+            keys = keys.astype(np.uint16)
         sort = np.argsort(keys, kind="stable")
         # Chunk permutation to keep peak memory bounded.
         path = dest / "points.npy"
