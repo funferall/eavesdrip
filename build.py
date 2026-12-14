@@ -398,6 +398,12 @@ def task(meta):
     return process(meta, INVENTORY, ARGS, XP)
 
 
+def task_near(job):
+    """One owner with the cached neighbours it can see. Used by batch.py."""
+    meta, nearby = job
+    return process(meta, nearby, ARGS, XP)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
