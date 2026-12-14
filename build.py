@@ -13,7 +13,7 @@ for v in (
 # its workers unless the variable was set by the user.
 RAYON_DEFAULT = "RAYON_NUM_THREADS" not in os.environ
 os.environ.setdefault("RAYON_NUM_THREADS", "3")
-import csv, json, time, argparse, multiprocessing as mp, hashlib, traceback, gc
+import csv, json, time, argparse, multiprocessing as mp, hashlib, traceback, gc, sys
 from pathlib import Path
 import shapefile
 import numpy as np
@@ -24,7 +24,8 @@ from pyproj import CRS
 from tiles import stage_one, Mosaic, jsondump
 from roofs import reconstruct, predict, inset_volume
 from outlines import coarse, outlines
-from collections import Counter
+from collections import Counter, deque
+import share
 
 
 def containing(b, x, y):
@@ -216,6 +217,45 @@ def write_shapes(folder, epsg, objects):
         fn.with_suffix(".cpg").write_text("UTF-8")
 
 
+def model(job):
+    """Fit one candidate and run its optional tests. Any worker may run this.
+
+    Returns (results, None, None), or (None, reason, traceback or None) for a
+    rejected candidate."""
+    p, cloud, origin, (backend, inset, mask_test, edge_test, repair) = job
+    xp = sys.modules[backend]
+    try:
+        V, F, nt, metrics = reconstruct(p, cloud, xp)
+    except (
+        ValueError,
+        RuntimeError,
+        sh.errors.GEOSException,
+        np.linalg.LinAlgError,
+    ) as e:
+        if "cupy" in type(e).__module__:
+            raise
+        return None, str(e), None if type(e) == ValueError else traceback.format_exc()
+    out = dict(model=(V, F, nt, metrics))
+    if inset:
+        out["inset"] = inset_volume(p, V, F, nt, inset)
+    if mask_test:
+        out["examples"] = []
+        out["mask"] = validate_gap(
+            p,
+            cloud,
+            origin,
+            metrics["volume_m3"],
+            xp,
+            repair,
+            examples=out["examples"],
+        )
+    if edge_test:
+        out["edge"] = validate_gap(
+            p, cloud, origin, metrics["volume_m3"], xp, repair, edge=True
+        )
+    return out, None, None
+
+
 def process(meta, allmeta, args, xp):
     start = time.time()
     b = meta["bounds"]
@@ -232,76 +272,60 @@ def process(meta, allmeta, args, xp):
     masked = {}
     errors = []
     seen = set()
-    for p, cloud, origin, stats, flags, box in candidates(
-        m, b, extent, xp, args.repair_notches
-    ):
-        uid = hashlib.blake2s(
-            np.round(box, 3).astype("<f8").tobytes(), digest_size=10
-        ).hexdigest()
-        if uid in seen:
-            raise ValueError("duplicate candidate ID")
-        seen.add(uid)
-        r = dict(
-            id=uid,
-            tile=meta["tile"],
-            xmin=box[0],
-            ymin=box[1],
-            xmax=box[2],
-            ymax=box[3],
-            status="DEFERRED",
-            flags="|".join(flags),
-            **stats,
-        )
-        rows.append(r)
-        if p is None or "missing_tile" in flags or "ambiguous_void" in flags:
+    opts = (xp.__name__, args.inset, args.mask_test, args.edge_test, args.repair_notches)
+    local = deque()
+
+    def pending():
+        for p, cloud, origin, stats, flags, box in candidates(
+            m, b, extent, xp, args.repair_notches
+        ):
+            uid = hashlib.blake2s(
+                np.round(box, 3).astype("<f8").tobytes(), digest_size=10
+            ).hexdigest()
+            if uid in seen:
+                raise ValueError("duplicate candidate ID")
+            seen.add(uid)
+            r = dict(
+                id=uid,
+                tile=meta["tile"],
+                xmin=box[0],
+                ymin=box[1],
+                xmax=box[2],
+                ymax=box[3],
+                status="DEFERRED",
+                flags="|".join(flags),
+                **stats,
+            )
+            rows.append(r)
+            if p is None or "missing_tile" in flags or "ambiguous_void" in flags:
+                continue
+            local.append((r, p, origin, flags))
+            yield p, cloud, origin, opts
+
+    # Models may be fitted in other workers; results return in candidate order.
+    for out, error, trace in share.imap(model, pending()):
+        r, p, origin, flags = local.popleft()
+        if out is None:
+            r.update(status="REJECTED", flags="|".join(flags + [error]))
+            if trace:
+                errors.append(trace)
             continue
-        try:
-            V, F, nt, metrics = reconstruct(p, cloud, xp)
-        except (
-            ValueError,
-            RuntimeError,
-            sh.errors.GEOSException,
-            np.linalg.LinAlgError,
-        ) as e:
-            if "cupy" in type(e).__module__:
-                raise
-            r.update(status="REJECTED", flags="|".join(flags + [str(e)]))
-            if type(e) != ValueError:
-                errors.append(traceback.format_exc())
-            continue
+        V, F, nt, metrics = out["model"]
         r.update(metrics)
         if args.inset:
             r["inset_m"] = args.inset
-            r["inset_vol_m3"] = inset_volume(p, V, F, nt, args.inset)
+            r["inset_vol_m3"] = out["inset"]
         if flags:
             r.update(
                 status="REVIEW",
                 flags="|".join(flags + ([r["flags"]] if r["flags"] else [])),
             )
         if args.mask_test:
-            res = validate_gap(
-                p,
-                cloud,
-                origin,
-                metrics["volume_m3"],
-                xp,
-                args.repair_notches,
-                examples=masked.setdefault(uid, []),
-            )
-            if res:
-                checks.append(dict(id=uid, **res))
-        if args.edge_test:
-            res = validate_gap(
-                p,
-                cloud,
-                origin,
-                metrics["volume_m3"],
-                xp,
-                args.repair_notches,
-                edge=True,
-            )
-            if res:
-                edge_checks.append(dict(id=uid, **res))
+            masked[r["id"]] = out["examples"]
+            if out["mask"]:
+                checks.append(dict(id=r["id"], **out["mask"]))
+        if args.edge_test and out["edge"]:
+            edge_checks.append(dict(id=r["id"], **out["edge"]))
         v = V.copy()
         v[:, :2] += origin
         objects.append((r, translate(p, *origin), v, F, nt))
@@ -385,7 +409,7 @@ def process(meta, allmeta, args, xp):
     return (meta["tile"], result["counts"], result["models"], result["elapsed_s"])
 
 
-def init_run(args, inventory, devices):
+def init_run(args, inventory, devices, shared=None):
     global XP, ARGS, INVENTORY
     ARGS = args
     INVENTORY = inventory
@@ -395,6 +419,8 @@ def init_run(args, inventory, devices):
 
         cp.cuda.Device(devices.get()).use()
         XP = cp
+    if shared is not None:
+        share.setup(*shared)
 
 
 def task(meta):
@@ -525,11 +551,28 @@ def main():
                     cp.zeros(1).sum().item()
                 devices.put(i)
             n = len(args.gpus)
+        shared = None
+        if n > 1:
+            # Workers share per-building jobs, so a heavy window spreads over
+            # all of them and one window can use every worker.
+            ids = ctx.Queue()
+            for i in range(n):
+                ids.put(i)
+            shared = (ctx.Queue(), [ctx.Queue() for _ in range(n)], ids, ctx.Event())
         with ctx.Pool(
-            min(n, len(jobs)), initializer=init_run, initargs=(args, inventory, devices)
+            n if shared else 1,
+            initializer=init_run,
+            initargs=(args, inventory, devices, shared),
         ) as pool:
-            for res in pool.imap_unordered(task, jobs):
+            results = pool.imap_unordered(task, jobs)
+            # Queued after every window: workers with no window left help others.
+            helpers = [pool.apply_async(share.serve) for _ in range(n if shared else 0)]
+            for res in results:
                 print(res, flush=True)
+            if shared:
+                shared[3].set()
+                for h in helpers:
+                    h.get()
 
 
 if __name__ == "__main__":

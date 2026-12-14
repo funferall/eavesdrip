@@ -126,7 +126,7 @@ Replace the paths and stem names with your delivery. The cache uses integer mill
 & $python verify.py D:\Work\Cpu
 ```
 
-`--grid 2` assigns four subwindows of a single core to separate workers. Each has its own result folder and reads a halo. Omit this option for one output per source tile. With `--tiles` omitted every staged tile becomes an owner.
+`--grid 2` assigns four subwindows of a single core to separate workers. Each has its own result folder and reads a halo. Omit this option for one output per source tile. With `--tiles` omitted every staged tile becomes an owner. With more than one worker, the workers also share per-building work: fitting, contact checks, partitions and the read-back audits. A worker waiting on its own window, or with no window left, takes buildings from the others. The slowest window no longer sets the run time, and one owner without `--grid` still uses every worker. Results come back in their original order, so outputs are identical for any worker count.
 
 ### Four NVIDIA A10Gs
 
@@ -141,7 +141,7 @@ nvidia-smi
 & $python summarize.py D:\Work\Gpu
 ```
 
-Each GPU process handles one owner or window at a time. GPU work covers coarse occupancy dilation and scoring RANSAC hypotheses. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. This prototype has been exercised on CPU only. Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. One owner without subdivision uses one worker.
+Each GPU process handles one owner or window at a time. GPU work covers coarse occupancy dilation and scoring RANSAC hypotheses. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. This prototype has been exercised on CPU only. Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. Workers share per-building jobs, so one owner without subdivision still uses every worker.
 
 ### Bounded batches for a large inventory
 
