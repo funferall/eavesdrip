@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[Windows Roofer, CityJSON and GeoPackage delivery](OPEN_DELIVERY.md)
+
 [Fast hybrid processing and benchmark](PERFORMANCE.md)
 
 [Hybrid roofs, terrain grids and GIS validation](TERRAIN.md)
