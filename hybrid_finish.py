@@ -24,7 +24,18 @@ def fingerprints(root, folders):
     return result
 
 
-def finish(cache, root, eaves, first, second, out, bounds, workers, reference=None):
+def finish(
+    cache,
+    root,
+    eaves,
+    first,
+    second,
+    out,
+    bounds,
+    workers,
+    reference=None,
+    policy="roofer-first",
+):
     if workers < 1:
         raise ValueError("workers must be positive")
     if first.samefile(second):
@@ -41,6 +52,8 @@ def finish(cache, root, eaves, first, second, out, bounds, workers, reference=No
             out / "hybrid",
             "--repeat",
             second,
+            "--policy",
+            policy,
         ),
         (
             "hybrid_gis",
@@ -73,6 +86,7 @@ def finish(cache, root, eaves, first, second, out, bounds, workers, reference=No
     hashes = fingerprints(out, folders)
     report = dict(
         workers=workers,
+        policy=policy,
         stage_seconds=timings,
         seconds=sum(timings.values()),
         sha256=hashes,
@@ -100,5 +114,8 @@ if __name__ == "__main__":
         "--reference",
         type=Path,
         help="Compare all output bytes against matching stage folders",
+    )
+    p.add_argument(
+        "--policy", choices=["strict", "roofer-first"], default="roofer-first"
     )
     finish(**vars(p.parse_args()))

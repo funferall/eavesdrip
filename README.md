@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[Current hybrid defaults, canopy infill and selection results](ROOFER_FIRST.md)
+
 [Windows Roofer, CityJSON and GeoPackage delivery](OPEN_DELIVERY.md)
 
 [Fast hybrid processing and benchmark](PERFORMANCE.md)

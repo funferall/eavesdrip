@@ -1,5 +1,7 @@
 # Eavesdrip hybrid terrain pilot
 
+[Current hybrid defaults, canopy infill and selection results](ROOFER_FIRST.md)
+
 [Faster combined command and equivalence checks](PERFORMANCE.md)
 
 This branch uses the survey for detection, grade and QA. No parcels or external roofprint vintages enter the model. Use this as an optional postprocess on one owner batch at a time. The original reconstruction and four-GPU scheduler are unchanged.
@@ -66,7 +68,7 @@ If no proxy LAS is generated, leave it out of both native runs. For neighboring 
 
 The terrain and Roofer stages run on CPU. Keep batches small enough for memory and shapefile limits and cap concurrent native processes to fit available CPUs. Use one Roofer job per batch with two successive passes. This remains an opt-in workflow. There is no measured four-A10G throughput yet.
 
-## Northampton results
+## Earlier Northampton results with strict selection
 
 * Two Roofer runs used the same LiDAR outlines with terrain clipping and simplification disabled. Each candidate must pass the earlier repeat, roof fit, coverage, grade clearance and volume checks. Reject base differences above 1% symmetric difference or 0.30 m Hausdorff distance. Of 763 candidates, 204 remained V7 to preserve existing linked pieces. The final 559 Roofer and 743 V7 roofs retained 1,302 parent keys with 1,686 components. Repeat checks rejected 162 changed candidates. Preserve the accepted artifacts for exact reproducibility.
 * On 1,275 comparable parents, median per-parent roof MAE went from 19.14 cm to 16.56 cm. The 559 replacements went from 263 to 50 median roof triangles. The same survey influenced selection. These are fit diagnostics with selection bias. No independent roof truth was available.

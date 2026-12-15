@@ -109,6 +109,38 @@ def face_triangles(v, rings):
     return out.tolist()
 
 
+def local_loss(q, e, r):
+    """Largest connected set of 1 m cells newly misfit by the proposed roof."""
+    # Use sparse cell keys to bound memory even on long sparse structures.
+    from scipy.stats import binned_statistic
+
+    cells, idx, counts = np.unique(
+        np.floor(q[:, :2]).astype(np.int64),
+        axis=0,
+        return_inverse=True,
+        return_counts=True,
+    )
+    errors = binned_statistic(
+        idx.ravel(), [e, r], statistic="median", bins=np.arange(len(cells) + 1) - 0.5
+    ).statistic
+    old, new = errors
+    bad = (counts >= 3) & (abs(new) > 0.5) & (abs(new) - abs(old) > 0.25)
+    remaining = set(map(tuple, cells[bad]))
+    biggest = 0
+    while remaining:
+        stack = [remaining.pop()]
+        size = 0
+        while stack:
+            x, y = stack.pop()
+            size += 1
+            for key in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]:
+                if key in remaining:
+                    remaining.remove(key)
+                    stack.append(key)
+        biggest = max(biggest, size)
+    return biggest
+
+
 def measure(row, q, E, R):
     he = surface(*E, q)
     hr = surface(*R, q)
@@ -126,6 +158,9 @@ def measure(row, q, E, R):
             row[label + "_p90"] = float(np.quantile(abs(err), 0.9))
             row[label + "_bias"] = float(err.mean())
             row[label + "_outliers"] = int((abs(err) > 0.5).sum())
+        row["loss_cells"] = local_loss(
+            q[valid], he[valid] - q[valid, 2], hr[valid] - q[valid, 2]
+        )
         row["r_minus_e"] = row["r_mae"] - row["e_mae"]
 
 

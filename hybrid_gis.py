@@ -17,13 +17,13 @@ from verify import audit, topology
 from reassemble import join, rebuild
 from roofer_trial import outlines
 from roofer_score import surface
-from roofer_hybrid import grade, design
+from roofer_hybrid import grade, design, vertical_component
 from terrain import survey, aggregate, interpolate, pad, CELL, HALO, grid
 
 
 def floor(v, f):
     a, b, c = v[f].transpose(1, 0, 2)
-    ids = f[np.cross(b - a, c - a)[:, 2] < -1e-9]
+    ids = f[vertical_component(a, b, c) < -1e-9]
     p = sh.coverage_union_all(sh.polygons(v[ids, :2]))
     if p.geom_type != "Polygon" or not p.is_valid:
         raise ValueError("invalid ground projection")
@@ -118,7 +118,7 @@ def move(parts, delta):
         w = v.copy()
         if delta and kind != "RAISED":
             a, b, c = v[f].transpose(1, 0, 2)
-            normals = np.cross(b - a, c - a)[:, 2]
+            normals = vertical_component(a, b, c)
             ids = np.unique(f[normals < -1e-9])
             if not len(ids) or np.intersect1d(ids, f[normals > 1e-9]).size:
                 raise ValueError("ambiguous base")
@@ -141,7 +141,7 @@ def assemble(parts):
     return v, f, digest, vol
 
 
-def choose(base, rec, s, p, repeat, keep_parts):
+def choose(base, rec, s, p, repeat, keep_parts, transfer_parts=False):
     parts = []
     for part in base["pieces"]:
         a = part["attributes"]
@@ -156,9 +156,9 @@ def choose(base, rec, s, p, repeat, keep_parts):
         )
     if rec.SOURCE == "V7":
         return parts, "V7", rec.DECISION
-    if rec.SOURCE != "ROOFER_V7BASE" or repeat != "True":
+    if rec.SOURCE != "ROOFER_V7BASE" or repeat not in ("True", "exact", "bounded"):
         raise ValueError("Require repeated native reconstruction")
-    if keep_parts and len(parts) > 1:
+    if keep_parts and len(parts) > 1 and not transfer_parts:
         return parts, "V7", "retain_parts"
     v, _, i, _ = unique_rows(np.c_[s.points, s.z])
     # Match the 1e-7 m grid used when reassembling the exported pieces.
@@ -173,6 +173,24 @@ def choose(base, rec, s, p, repeat, keep_parts):
             return parts, "V7", "outline"
     except (ValueError, sh.errors.GEOSException):
         return parts, "V7", "projection"
+    if keep_parts and len(parts) > 1:
+        from roof_parts import transfer
+
+        try:
+            updated = transfer(parts, v, f)
+            x, t, _, _ = assemble(updated)
+            footprint, _ = floor(x, t)
+            grade(x, t)
+            if footprint.symmetric_difference(poly).area > 1.0e-4:
+                raise ValueError("changed footprint")
+            return updated, "ROOFER", "repartitioned"
+        except (
+            ValueError,
+            RuntimeError,
+            np.linalg.LinAlgError,
+            sh.errors.GEOSException,
+        ):
+            return parts, "V7", "retain_parts"
     return [("R" + rec.BID, "", "CORE", v, f)], "ROOFER", "accepted"
 
 
@@ -213,7 +231,7 @@ def _open(cache, bounds, folder):
 
 def _feature(job, context=None):
     m, raster = _context if context is None else context
-    rec, shape, line, plan, repeat, score, keep_parts, h_id, v_id = job
+    rec, shape, line, plan, qa, score, keep_parts, h_id, v_id = job
     base = json.loads(line)
     uid = rec.BID
     if rec.GROUP_KEY != base["GROUP_KEY"] or abs(base["TOTAL_M3"] - rec.V7_M3) > 1e-5:
@@ -223,8 +241,9 @@ def _feature(job, context=None):
         rec,
         shape,
         plan,
-        repeat,
+        qa.get("repeat_check", qa.get("matches_repeat")),
         keep_parts,
+        qa.get("policy") == "roofer-first",
     )
     v, f, digest, prior = assemble(parts)
     if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
@@ -273,6 +292,11 @@ def _feature(job, context=None):
         decision=decision,
         pieces=len(parts),
         old_parts=len(base["pieces"]),
+        policy=qa.get("policy", "strict"),
+        fit_rule=qa.get("fit_rule"),
+        loss_cells=score.get("loss_cells"),
+        repeat_check=qa.get("repeat_check"),
+        repeat_delta_m3=qa.get("repeat_delta_m3"),
         v7_m3=rec.V7_M3,
         prior_m3=prior,
         total_m3=total,
@@ -405,7 +429,7 @@ def run(
                 shape = reader.shape(record.oid) if record.SOURCE != "V7" else None
                 yield SimpleNamespace(**record.as_dict()), shape, old.pop(uid), plans[
                     uid
-                ], qa[uid].get("matches_repeat"), metrics[uid], keep_parts, h_id, v_id
+                ], qa[uid], metrics[uid], keep_parts, h_id, v_id
 
         for row, v, f, p, attrs, part_rows in _compute(
             cache, bounds, out, m, raster, jobs(), workers

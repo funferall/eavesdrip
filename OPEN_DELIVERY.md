@@ -1,5 +1,7 @@
 # Windows Roofer and open distribution
 
+[Current hybrid defaults, canopy infill and selection results](ROOFER_FIRST.md)
+
 The two tools are independent. Use export_open.py directly on an existing final hybrid buildings folder to reproduce the accepted geometry. Rerunning the native reconstruction can change roofs.
 
 ## Windows x64

@@ -19,9 +19,20 @@ def design(xy, origin):
     return np.c_[xy[:, :2] - origin, np.ones(len(xy))]
 
 
+def vertical_component(a, b, c):
+    """Treat subdivided walls as vertical despite 0.1 micrometre XY rounding."""
+    n = np.cross(b - a, c - a)
+    nz = n[:, 2].copy()
+    xy_span = np.linalg.norm((b - a)[:, :2], axis=1) + np.linalg.norm(
+        (c - a)[:, :2], axis=1
+    )
+    nz[abs(nz) <= 2e-7 * xy_span] = 0.0
+    return nz
+
+
 def grade(e, tri):
     a, b, c = e[tri].transpose(1, 0, 2)
-    bottom = tri[np.cross(b - a, c - a)[:, 2] < -1.0e-9]
+    bottom = tri[vertical_component(a, b, c) < -1.0e-9]
     pts = e[np.unique(bottom)]
     if len(pts) < 3:
         raise ValueError("no_grade")
@@ -33,7 +44,37 @@ def grade(e, tri):
     return co, o
 
 
-def candidate(obj, v, e, tri, prior, s, row):
+def fit_rule(s, policy):
+    """Prefer architectural geometry within a bounded cost on real returns."""
+    dm = float(s["r_mae"]) - float(s["e_mae"])
+    dp = float(s["r_p90"]) - float(s["e_p90"])
+    if not np.isfinite([dm, dp]).all():
+        raise ValueError("fit")
+    if policy == "roofer-first" and s.get("loss_cells") in (None, ""):
+        raise ValueError("rescore_required")
+    if policy == "roofer-first" and int(s["loss_cells"]) >= 4:
+        raise ValueError("local_loss")
+    if dm <= 0 and dp <= 0.025:
+        return "strict"
+    if policy != "roofer-first":
+        raise ValueError("fit")
+    simple = int(s["r_tri"]) <= 0.65 * int(s["e_tri"]) or float(
+        s["r_bend"]
+    ) + 2 < 0.6 * float(s["e_bend"])
+    mae_limit, tail_limit = (0.06, 0.15) if simple else (0.025, 0.065)
+    bias_cost = abs(float(s["r_bias"])) - abs(float(s["e_bias"]))
+    if (
+        dm > mae_limit
+        or dp > tail_limit
+        or bias_cost > 0.05
+        or not np.isfinite(bias_cost)
+        or float(s["r_mae"]) > 0.45
+    ):
+        raise ValueError("fit")
+    return "simpler" if simple else "near_tie"
+
+
+def candidate(obj, v, e, tri, prior, s, row, policy="strict"):
     if s["state"] != "ok":
         raise ValueError(s["state"])
     if s["r_low_coverage"] == "True":
@@ -42,12 +83,14 @@ def candidate(obj, v, e, tri, prior, s, row):
         raise ValueError("multipart")
     if int(s["joint"]) < 25 or int(s["r_missing"]) > 0.02 * int(s["n"]):
         raise ValueError("coverage")
-    if (
-        float(s["r_mae"]) > float(s["e_mae"])
-        or float(s["r_p90"]) > float(s["e_p90"]) + 0.025
-    ):
-        raise ValueError("fit")
-    f, nt, _, _, native = parse(obj, v)
+    row["fit_rule"] = fit_rule(s, policy)
+    return rebase(obj, v, e, tri, prior, row)
+
+
+def rebase(obj, v, e, tri, prior, row):
+    f, nt, _, solids, native = parse(obj, v)
+    if solids != 1:
+        raise ValueError("multipart")
     co, o = grade(e, tri)
     floor = set()
     for part in obj["CityObjects"].values():
@@ -112,25 +155,65 @@ def signature(obj, vertices):
     ).hexdigest()
 
 
+def equivalent(first, second, area, row):
+    """Compare closed envelopes on the same grade, including local protrusions."""
+    from roof_parts import _solid
+
+    x, t, va = first
+    y, u, vb = second
+    # Sum the volumes gained AND lost. Equal net volume cannot hide drift.
+    limit = min(0.25, 0.002 * area, 0.001 * va)
+    if abs(va - vb) > limit:
+        return False
+    center = x.mean(0)
+    a, b = _solid(x - center, t), _solid(y - center, u)
+    gains = (a - b, b - a)
+    from manifold3d import Error
+
+    if any(g.status() != Error.NoError for g in gains):
+        return False
+    change = sum(abs(g.volume()) for g in gains)
+    row["repeat_delta_m3"] = change
+    return np.isfinite(change) and change <= limit
+
+
 def _select(job):
-    uid, line, s, native_item, ref_hash, repeat = job
+    uid, line, s, native_item, other, repeat, policy = job
     base = json.loads(line)
     v, f, *_ = join(
         [(np.array(t["xyz"]), np.array(t["faces"])) for t in base["pieces"]]
     )
     prior = base["TOTAL_M3"]
-    row = dict(PARENT_ID=uid, GROUP_KEY=base["GROUP_KEY"], v7_m3=prior)
+    row = dict(policy=policy, PARENT_ID=uid, GROUP_KEY=base["GROUP_KEY"], v7_m3=prior)
     try:
         if native_item is None:
             raise ValueError("missing")
         obj, r = native_item
         row["roof_hash"] = signature(obj, r)
-        row["matches_repeat"] = None if not repeat else row["roof_hash"] == ref_hash
-        if s["state"] == "ok" and row["matches_repeat"] is False:
+        exact = other is not None and row["roof_hash"] == signature(other[1], other[2])
+        row["matches_repeat"] = exact if repeat else None
+        row["repeat_check"] = "exact" if exact else "unverified"
+        if (
+            s["state"] == "ok"
+            and repeat
+            and not exact
+            and (other is None or policy == "strict")
+        ):
             raise ValueError("repeat_changed")
         if s["state"] == "ok" and abs(float(s["e_volume"]) - prior) > 1e-5:
             raise ValueError("stale_baseline")
-        v, f, vol = candidate(obj, r, v, f, prior, s, row)
+        first = candidate(obj, r, v, f, prior, s, row, policy)
+        if repeat and not exact:
+            attr, obj2, v2 = other
+            if attr.get("rf_extrusion_mode") != "standard" or attr.get(
+                "rf_pointcloud_unusable"
+            ):
+                raise ValueError("repeat_changed")
+            second = rebase(obj2, v2, v, f, prior, {})
+            if not equivalent(first, second, float(s["area_m2"]), row):
+                raise ValueError("repeat_changed")
+            row["repeat_check"] = "bounded"
+        v, f, vol = first
         row.update(source="ROOFER_V7BASE", decision="accepted")
     except (
         ValueError,
@@ -145,7 +228,9 @@ def _select(job):
     return row, v, f
 
 
-def run(root, eaves, native, scores, out, repeat=None, workers=1):
+def run(
+    root, eaves, native, scores, out, repeat=None, workers=1, policy="roofer-first"
+):
     out.mkdir(parents=True, exist_ok=False)
     with (scores / "scores.csv").open() as f:
         qa = {r["PARENT_ID"]: r for r in csv.DictReader(f)}
@@ -156,7 +241,7 @@ def run(root, eaves, native, scores, out, repeat=None, workers=1):
     reference = (
         {}
         if repeat is None
-        else {k: signature(obj, v) for k, attr, obj, v in cityseq(repeat)}
+        else {k: (attr, obj, v) for k, attr, obj, v in cityseq(repeat)}
     )
     rows = []
     with Writer(str(out / "trial.shp"), shapeType=shapefile.MULTIPATCH) as w:
@@ -177,8 +262,9 @@ def run(root, eaves, native, scores, out, repeat=None, workers=1):
                 line,
                 qa[uid],
                 native_data.pop(uid, None),
-                reference.get(uid),
+                reference.pop(uid, None),
                 repeat is not None,
+                policy,
             )
             for uid, line in old.items()
         )
@@ -214,4 +300,7 @@ if __name__ == "__main__":
         "--repeat", type=Path, help="Require identical exported solids in a second run"
     )
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument(
+        "--policy", choices=["strict", "roofer-first"], default="roofer-first"
+    )
     run(**vars(p.parse_args()))

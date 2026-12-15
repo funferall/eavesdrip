@@ -10,6 +10,7 @@ from fast import unique_rows
 from reassemble import join, decode, quantize
 from partition import validate
 from verify import topology
+from roofer_hybrid import vertical_component
 
 
 def dump(obj):
@@ -125,7 +126,7 @@ def check_model(path, parents, parts, roof_csv=None):
             triangles += len(f)
             if roof_csv is not None:
                 A, B, C = v[f].transpose(1, 0, 2)
-                up = np.cross(B - A, C - A)[:, 2] > 1e-9
+                up = vertical_component(A, B, C) > 1e-9
                 for tri in v[f[up]]:
                     ring = " ,".join(
                         " ".join(f"{x:.7f}" for x in pt) for pt in tri[[0, 1, 2, 0]]

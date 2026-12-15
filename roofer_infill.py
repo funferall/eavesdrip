@@ -8,11 +8,13 @@ from scipy.spatial import cKDTree
 from roofer_trial import outlines, hidden
 from roofer_score import surface, v7
 from tiles import Mosaic
+from canopy import predict
 
 
-def infill(root, cache, eaves, source, out, masked):
-    if out.exists():
-        raise FileExistsError(out)
+def infill(root, cache, eaves, source, out, masked, legacy=False):
+    for path in (out, out.with_suffix(".csv")):
+        if path.exists():
+            raise FileExistsError(path)
     plans = outlines(root)
     masks = None
     if masked:
@@ -31,9 +33,12 @@ def infill(root, cache, eaves, source, out, masked):
             if "failure" in obj:
                 continue
             p = plans[uid]
-            points = m.query(p.bounds, True)
+            cloud = m.query(p.bounds)
+            points = cloud[cloud[:, 3] == 6, :3]
+            if not legacy:
+                points = points[sh.contains_xy(p, *points[:, :2].T)]
             if masked:
-                points = points[~hidden(points, masks, disks)]
+                points = points[~hidden(points[:, :2], masks, disks)]
             if len(points) < 30:
                 continue
             inside = p.buffer(-0.65)
@@ -49,18 +54,33 @@ def infill(root, cache, eaves, source, out, masked):
                 axis=-1,
             ).reshape(-1, 2)
             xy = xy[sh.contains_xy(inside, *xy.T)]
-            dist = cKDTree(points).query(xy, distance_upper_bound=3.25)[0]
-            xy = xy[(dist > 0.70) & (dist < 3.25)]
+            limit = 3.25 if legacy else 5.0
+            dist = cKDTree(points[:, :2]).query(xy, distance_upper_bound=limit)[0]
+            xy = xy[(dist > 0.70) & (dist < limit)]
             if not len(xy):
                 continue
             z = surface(*v7(obj), xy)
+            flags = {}
+            if not legacy:
+                z, method = predict(
+                    points,
+                    xy,
+                    z,
+                    cloud[cloud[:, 3] == 5, :3],
+                    cloud[cloud[:, 3] == 2, :3],
+                )
+                flags = {
+                    k: int((method == k).sum())
+                    for k in ("canopy", "plane", "v7", "skip")
+                }
             take = np.isfinite(z)
             if not take.any():
                 continue
             generated.append(np.c_[xy[take], z[take]])
-            stats.append(dict(PARENT_ID=uid, synthetic=int(take.sum())))
+            stats.append(dict(PARENT_ID=uid, synthetic=int(take.sum()), **flags))
     if not generated:
-        raise ValueError("No gaps")
+        print("No eligible gaps. Omit the proxy LAS from both native runs.")
+        return
     xyz = np.vstack(generated)
     with laspy.open(source) as src:
         # Create a clean header rather than inheriting a spatial index.
@@ -84,4 +104,5 @@ if __name__ == "__main__":
     for k in ["root", "cache", "eaves", "source", "out"]:
         p.add_argument(k, type=Path)
     p.add_argument("--masked", action="store_true")
+    p.add_argument("--legacy", action="store_true", help="Use V7-only infill")
     infill(**vars(p.parse_args()))

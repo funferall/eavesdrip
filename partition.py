@@ -84,7 +84,7 @@ def validate(v, f):
     if not np.isfinite(v).all() or len(v) == 0:
         raise ValueError("empty or nonfinite")
     a, b, c = v[f].transpose(1, 0, 2)
-    if np.min(np.linalg.norm(np.cross(b - a, c - a), axis=1)) < 1e-11:
+    if np.min(np.linalg.norm(np.cross(b - a, c - a), axis=1)) < 1e-10:
         raise ValueError("sliver")
     i = f.ravel()
     j = np.roll(f, -1, axis=1).ravel()
