@@ -45,6 +45,8 @@ For a staged strip and six matching cores, the following checks numerical equali
 
 The worker count controls CPU parallelism within the current stage. The stages run consecutively. Start with one batch and four CPU workers on the EC2 instance. The existing GPU scheduler is unchanged. Budget the total number of simultaneous CPU workers across all batches, native Roofer jobs and other upstream work. Check CPU use, free RAM and disk throughput before increasing concurrency. Four GPUs do not imply four CPU workers per GPU.
 
+A separate `volumes.py` run takes `--workers N` too. It uses the same shared building queue as `build.py run`, and its output is byte-identical for any worker count. On the Northampton pilot (`volumes.py pilot7 --smooth`, 1,302 parents, all 28 files SHA-256 identical), the time fell from 226 s with one worker to 35 s with four on a 24-thread laptop.
+
 Use local fast storage for the cache and output. Workers open shared, read-only maps of survey points and the two observation grids. Temporary grid maps use eight bytes per padded cell, about 78 MiB on this tile, and are removed when the workers exit. Each active process still has private geometry, libraries and scratch arrays. The queue holds at most four outstanding tasks per worker. Only one worker is used by default.
 
 ## What changed

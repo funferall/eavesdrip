@@ -376,8 +376,16 @@ if __name__ == "__main__":
     p.add_argument("--regularize", action="store_true")
     p.add_argument("--arrange", action="store_true")
     p.add_argument("--smooth", action="store_true")
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Processes sharing per-building jobs. Output is the same for any count.",
+    )
     args = p.parse_args()
-    run(
+    if args.workers < 1:
+        p.error("workers must be positive")
+    job = (
         [a.parent for a in sorted(args.folder.rglob("summary.json"))],
         args.cache,
         args.out,
@@ -385,3 +393,27 @@ if __name__ == "__main__":
         args.arrange,
         args.smooth,
     )
+    if args.workers == 1:
+        run(*job)
+    else:
+        import multiprocessing as mp
+
+        # Same arrangement as build.py run: one worker consolidates in order
+        # while every worker, that one included, runs queued building jobs.
+        ctx = mp.get_context("spawn")
+        ids = ctx.Queue()
+        for i in range(args.workers):
+            ids.put(i)
+        shared = (
+            ctx.Queue(),
+            [ctx.Queue() for _ in range(args.workers)],
+            ids,
+            ctx.Event(),
+        )
+        with ctx.Pool(args.workers, initializer=share.setup, initargs=shared) as pool:
+            main = pool.apply_async(run, job)
+            helpers = [pool.apply_async(share.serve) for _ in range(args.workers)]
+            main.get()
+            shared[3].set()
+            for h in helpers:
+                h.get()
