@@ -1,0 +1,27 @@
+# Conda env for Eavesdrip on Windows. Pins follow tested-versions.txt (the reference CPU run).
+# GDAL (>=3.10; exact 3.10 conflicts with shapely 2.2.0/pyproj 3.8.0 GEOS/PROJ builds) supplies ogr2ogr. pyproj comes from conda-forge so it shares
+# conda's PROJ with GDAL (a pip pyproj wheel brings its own proj.db and the two can disagree).
+#   conda env create -f environment.yml
+#   conda activate eavesdrip
+#   python -m unittest discover -v
+# Optional GPU path (RTX 4060, CUDA 12 driver): pip install cupy-cuda12x
+name: eavesdrip
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - numpy=2.3.5
+  - scipy=1.17.0
+  - shapely=2.2.0
+  - pyproj=3.8.0
+  - matplotlib=3.10.8
+  - contourpy=1.3.3
+  - gdal>=3.10
+  - pip
+  - pip:
+      - laspy==2.7.0
+      - lazrs==0.8.2
+      - pyshp==2.3.1
+      - manifold3d==4.0.0
+      - fastjsonschema==2.22.3
