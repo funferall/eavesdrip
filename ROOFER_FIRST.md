@@ -1,6 +1,6 @@
 # Roofer selection and canopy gaps
 
-The default hybrid workflow now prefers a validated Roofer shell. Eavesdrip supplies the LiDAR outline, local grade, component links and fallback geometry. The upstream tile owner, halo and GPU scheduler are unchanged. The standalone V7 workflow still runs without Roofer.
+The default hybrid workflow now prefers a validated Roofer shell. Since the regular policy (see [REGULAR.md](REGULAR.md)) it runs Roofer once and accepts Roofer much more often; the rules below describe `--policy roofer-first`. Eavesdrip supplies the LiDAR outline, local grade, component links and fallback geometry. The upstream tile owner, halo and GPU scheduler are unchanged. The standalone V7 workflow still runs without Roofer.
 
 ## Running an owner batch
 
@@ -13,9 +13,9 @@ $clouds = @($laz)
 & $py roofer_infill.py inputs cacheFull smooth7 $clouds[0] proxies.las
 if ($LASTEXITCODE) { throw "Infill failed" }
 if (Test-Path proxies.las) { $clouds += "proxies.las" }
-& $py roofer_pair.py inputs $exe nativePair @clouds --jobs 4
+& $py roofer_pair.py inputs $exe native @clouds --jobs 4
 if ($LASTEXITCODE) { throw "Native runs failed" }
-& $py hybrid_finish.py cacheFull inputs smooth7 nativePair\first nativePair\second result @box --workers 4
+& $py hybrid_finish.py cacheFull inputs smooth7 native\first result @box --workers 4
 if ($LASTEXITCODE) { throw "Hybrid failed" }
 & $py export_open.py result\buildings distribution
 if ($LASTEXITCODE) { throw "Export failed" }
@@ -23,7 +23,7 @@ if ($LASTEXITCODE) { throw "Export failed" }
 
 Use the same acquisition, grid, metre units and CRS throughout. The first source supplies the proxy LAS header. Never stage proxies into the survey cache, use them to build the DEM or include them as observations for scoring. The proxy file has synthetic class 6 points. Keep its companion CSV with the batch for per-parent counts. No eligible gaps means no proxy file.
 
-To compare policies on identical candidates, rerun hybrid_finish.py with a new output directory and `--policy strict`. This restores the earlier fit, exact repeat and multipart retention rules. To compare infill separately, run roofer_infill.py with `--legacy` into a different LAS and rerun the native pair. Recompute scores after changing candidates or upgrading from older builds.
+To compare policies on identical candidates, rerun hybrid_finish.py with a new output directory and `--policy strict` or `--policy roofer-first`. Both need the repeat run: produce it with `roofer_pair.py ... --runs 2` and pass `--repeat native\second`. This restores the earlier fit, exact repeat and multipart retention rules. To compare infill separately, run roofer_infill.py with `--legacy` into a different LAS and rerun the native pair. Recompute scores after changing candidates or upgrading from older builds.
 
 ## What changes
 

@@ -30,13 +30,13 @@ Follow [TERRAIN.md](TERRAIN.md) through the proxy generation step. Replace the t
 ~~~powershell
 $laz = "D:\Lidar\USGS_LPC_MA_Western_B24_18TXM694687.laz"
 $box = @(694500,4687500,696000,4689000)
-& $py roofer_pair.py inputs $exe nativePair $laz proxies.las --jobs 4 --cache-las
+& $py roofer_pair.py inputs $exe native $laz proxies.las --jobs 4 --cache-las
 if ($LASTEXITCODE -ne 0) { throw "Native runs failed" }
-& $py hybrid_finish.py cacheFull inputs smooth7 nativePair\first nativePair\second result @box --workers 4
+& $py hybrid_finish.py cacheFull inputs smooth7 native\first result @box --workers 4
 if ($LASTEXITCODE -ne 0) { throw "Review hybrid errors" }
 ~~~
 
-The default reads original files directly. The example opts into the temporary LAS optimization. Each of the two simultaneous processes gets four CPU jobs. Use --serial to reduce peak memory, or decrease --jobs when other tiles compete for cores. The launcher sets the same keep-outline, precise and retry options as the terrain pilot. Keep nativePair, including pair.json and both run logs. The temporary cloud paths inside the logs expire when the pair completes.
+The default reads original files directly. The example opts into the temporary LAS optimization. The default runs Roofer once with four CPU jobs. Add `--runs 2` for the older repeat check, which runs two processes at once. Use --serial to reduce peak memory, or decrease --jobs when other tiles compete for cores. The launcher sets the same keep-outline, precise and retry options as the terrain pilot. Keep the native folder, including pair.json and the run logs. The temporary cloud paths inside the logs expire when the pair completes.
 
 With --cache-las, only ordinary LAZ files are expanded. The temporary LAS retains point order, dimensions, flags, original scales and offsets. The launcher checks headers after decoding. It refuses waveform and COPC inputs on this path. Allow local disk space for all uncompressed LAZ sources in the batch plus output and temporary files. Pass --scratch with an existing local directory to choose a fast disk. The sample needed about 1.2 GB for the temporary LAS. The original files remain unchanged.
 

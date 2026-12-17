@@ -1,4 +1,4 @@
-"""Finish an owner batch from two retained Roofer runs, with optional byte checks."""
+"""Finish an owner batch from one native Roofer run (optionally a repeat run), with optional byte checks."""
 
 import argparse
 import hashlib
@@ -29,16 +29,16 @@ def finish(
     root,
     eaves,
     first,
-    second,
     out,
     bounds,
     workers,
+    repeat=None,
     reference=None,
-    policy="roofer-first",
+    policy="regular",
 ):
     if workers < 1:
         raise ValueError("workers must be positive")
-    if first.samefile(second):
+    if repeat is not None and first.samefile(repeat):
         raise ValueError("Supply two distinct native runs")
     out.mkdir(parents=True, exist_ok=False)
     jobs = [
@@ -50,8 +50,7 @@ def finish(
             first,
             out / "scores",
             out / "hybrid",
-            "--repeat",
-            second,
+            *(["--repeat", repeat] if repeat is not None else []),
             "--policy",
             policy,
         ),
@@ -106,9 +105,14 @@ def finish(
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ["cache", "root", "eaves", "first", "second", "out"]:
+    for name in ["cache", "root", "eaves", "first", "out"]:
         p.add_argument(name, type=Path)
     p.add_argument("bounds", type=float, nargs=4)
+    p.add_argument(
+        "--repeat",
+        type=Path,
+        help="Optional second native run used only as a consistency check",
+    )
     p.add_argument("--workers", type=int, default=1)
     p.add_argument(
         "--reference",
@@ -116,6 +120,6 @@ if __name__ == "__main__":
         help="Compare all output bytes against matching stage folders",
     )
     p.add_argument(
-        "--policy", choices=["strict", "roofer-first"], default="roofer-first"
+        "--policy", choices=["strict", "roofer-first", "regular"], default="regular"
     )
     finish(**vars(p.parse_args()))
