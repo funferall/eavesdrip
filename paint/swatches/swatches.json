@@ -1,0 +1,11 @@
+{
+ "model": "stable-diffusion-v1-5 + lcm-lora-sdv1-5",
+ "prompts": {
+  "brick": "seamless texture, flat straight-on photo of an old red brick wall, even mortar lines, daylight, sharp",
+  "concrete": "seamless texture, flat straight-on photo of a smooth precast concrete wall panel, subtle stains, daylight, sharp",
+  "stone": "seamless texture, flat straight-on photo of a limestone ashlar wall, large smooth blocks, daylight, sharp",
+  "clapboard": "seamless texture, flat straight-on photo of painted wooden clapboard siding, horizontal boards, daylight, sharp",
+  "vinyl": "seamless texture, flat straight-on photo of vinyl lap siding on a house, horizontal boards, daylight, sharp",
+  "metal": "seamless texture, flat straight-on photo of a brushed metal panel wall, faint seams, daylight, sharp"
+ }
+}
