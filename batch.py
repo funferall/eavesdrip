@@ -37,7 +37,8 @@ def run():
     )
     parser.add_argument("--epsg", type=int)
     parser.add_argument(
-        "--workers", type=int, default=2, help="CPU reconstruction processes"
+        "--workers", type=int,
+        help="Reconstruction processes (default 2 on CPU, one per GPU on CUDA)",
     )
     parser.add_argument("--gpus", nargs="+", type=int)
     parser.add_argument("--halo", type=float, default=100.0)
@@ -69,6 +70,12 @@ def run():
         help="Denoise roof facets with fixed joins and volume. Includes --arrange.",
     )
     opt = parser.parse_args()
+    if opt.workers is None:
+        opt.workers = len(opt.gpus) if opt.gpus else 2
+    try:
+        plan = build.device_plan(opt.gpus, opt.workers)
+    except ValueError as exc:
+        parser.error(str(exc))
     if getattr(opt, "smooth", False):
         opt.arrange = True
     if getattr(opt, "arrange", False):
@@ -116,6 +123,7 @@ def run():
                 "tiles",
                 "outlines",
                 "roofs",
+                "gpu_score",
                 "architecture",
                 "contacts",
                 "partition",
@@ -187,26 +195,14 @@ def run():
             uses.setdefault(t, []).append(k)
     remaining = {t: len(k) for t, k in uses.items()}
     ctx = mp.get_context("spawn")
-    if opt.gpus:
-        import cupy as cp
-
-        if len(opt.gpus) != len(set(opt.gpus)):
-            parser.error("duplicate GPU")
-        for d in opt.gpus:
-            with cp.cuda.Device(d):
-                cp.zeros(1).sum().item()
-    workers = len(opt.gpus) if opt.gpus else opt.workers
+    devices = build.device_queue(ctx, plan)
+    workers = len(plan) or opt.workers
     ahead = max(opt.batch_size, workers + opt.stage_workers)
     with tempfile.TemporaryDirectory(
         dir=opt.scratch, prefix="lidar-cache-"
     ) as tmp, tempfile.TemporaryDirectory(dir=opt.out, prefix="pending-") as tmpout:
         cache = Path(tmp)
         args = SimpleNamespace(**{**vars(opt), "out": tmpout, "cache": cache})
-        devices = None
-        if opt.gpus:
-            devices = ctx.Queue()
-            for i in opt.gpus:
-                devices.put(i)
         events = queue.Queue()
         staged = {}  # tile index -> info.json contents
         staging = set()

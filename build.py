@@ -417,6 +417,36 @@ def process(meta, allmeta, args, xp):
     return (meta["tile"], result["counts"], result["models"], result["elapsed_s"])
 
 
+def device_plan(gpus, workers):
+    """Keep at least one process per GPU. Extra workers share them round-robin."""
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    if not gpus:
+        return []
+    if len(set(gpus)) != len(gpus) or min(gpus) < 0:
+        raise ValueError("GPU IDs must be distinct and nonnegative")
+    return [gpus[i % len(gpus)] for i in range(max(workers, len(gpus)))]
+
+
+def device_queue(ctx, plan):
+    if not plan:
+        return None
+    import cupy as cp
+    from gpu_score import votes
+
+    # Check each device and compile before launching the pool. A broken
+    # worker initializer can otherwise leave the other workers waiting.
+    for i in dict.fromkeys(plan):
+        with cp.cuda.Device(i):
+            test = votes(np.ones((1, 3)), np.ones(1), np.array([[0, 0, 1]]), cp)
+            if test[0] != 1:
+                raise RuntimeError(f"GPU {i} failed plane scoring check")
+    devices = ctx.Queue()
+    for i in plan:
+        devices.put(i)
+    return devices
+
+
 def init_run(args, inventory, devices, shared=None):
     global XP, ARGS, INVENTORY
     ARGS = args
@@ -464,7 +494,10 @@ def main():
     run.add_argument(
         "--grid", type=int, default=1, help="N by N ownership windows per tile"
     )
-    run.add_argument("--gpus", type=int, nargs="+")
+    run.add_argument(
+        "--gpus", type=int, nargs="+",
+        help="CUDA devices shared by --workers, at least one worker per device",
+    )
     run.add_argument("--repair-notches", action="store_true")
     run.add_argument("--inset", type=float, default=0.0)
     run.add_argument("--edge-test", action="store_true")
@@ -560,19 +593,12 @@ def main():
                             )
                         )
             jobs = windows
-        devices = None
-        n = args.workers
-        if args.gpus:
-            import cupy as cp
-
-            devices = ctx.Queue()
-            if len(set(args.gpus)) != len(args.gpus):
-                parser.error("duplicate GPU")
-            for i in args.gpus:
-                with cp.cuda.Device(i):
-                    cp.zeros(1).sum().item()
-                devices.put(i)
-            n = len(args.gpus)
+        try:
+            plan = device_plan(args.gpus, args.workers)
+        except ValueError as exc:
+            parser.error(str(exc))
+        devices = device_queue(ctx, plan)
+        n = len(plan) or args.workers
         shared = None
         if n > 1:
             # Workers share per-building jobs, so a heavy window spreads over

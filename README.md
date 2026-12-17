@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[CPU and CUDA benchmark for the city workflow](CITY.md#compare-cpu-and-cuda)
+
 [Current hybrid defaults, canopy infill and selection results](ROOFER_FIRST.md)
 
 [Windows Roofer, CityJSON and GeoPackage delivery](OPEN_DELIVERY.md)
@@ -155,7 +157,7 @@ nvidia-smi
 & $python summarize.py D:\Work\Gpu
 ```
 
-Each GPU process handles one owner or window at a time. GPU work covers coarse occupancy dilation and scoring RANSAC hypotheses. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. This prototype has been exercised on CPU only. Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. Workers share per-building jobs, so one owner without subdivision still uses every worker.
+By default each device gets one process. Pass `--workers 2 --gpus 0` to keep two reconstruction workers on one GPU. Extra workers share devices in round-robin order and each has its own CUDA context and memory pool. The minimum is one worker per listed device. GPU work covers coarse occupancy dilation and scoring larger RANSAC jobs. LAS decoding, spatial indexing, local neighborhoods, polygon regularization, triangulation, validation and output remain CPU tasks. Floating-point reductions can select different near-tied planes. The fused scoring kernel still needs a hardware benchmark. See the [paired test](CITY.md#compare-cpu-and-cuda). Measure throughput and compare output IDs, volumes, rejected features and fit errors on the same block before choosing the GPU path. GPU speedup is uncertain, especially on small residential roofs. Workers share per-building jobs, so one owner without subdivision still uses every worker.
 
 ### Bounded batches for a large inventory
 

@@ -61,12 +61,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="+")
     ap.add_argument("--workers", type=int, default=2, help="GIS workers (4 ran out of memory on 16 GB)")
+    ap.add_argument("--gpus", nargs="+", type=int, help="optional CUDA IDs for the upstream reconstruction")
     ap.add_argument("--jobs", type=int, default=4, help="Roofer jobs")
     ap.add_argument("--roofer", default=EXE, help="roofer executable (or set ROOFER_EXE)")
     ap.add_argument("--policy", default="roofer-first", choices=["roofer-first", "strict", "regular"],
                     help="hybrid policy; keep one policy for the whole city (default matches the first 13 tiles)")
     ap.add_argument("--allow-mixed", action="store_true", help="allow a policy different from finished tiles")
     a = ap.parse_args()
+    if a.workers < 1 or (a.gpus and (min(a.gpus) < 0 or len(set(a.gpus)) != len(a.gpus))):
+        ap.error("use positive workers and distinct nonnegative GPU IDs")
     stems = sorted(p.stem for p in LAZ.glob("*.laz"))
     gi = grid_index(stems)
     inv = {v: k for k, v in gi.items()}
@@ -115,8 +118,11 @@ def main():
                                                                    "--cache", CACHE, "--workers", 1], W, logs)
         box = json.loads((CACHE / s / "info.json").read_text())["bounds"]
         owner_laz = LAZ / f"{s}.laz"
+        # volumes.py below smooths and audits the consolidated city owner.
+        # Its inputs are the primary meshes and contacts, not per-window volumes.
+        devices = ["--gpus", *a.gpus] if a.gpus else []
         times["run"] = step("run", [PY, E / "build.py", "run", "--cache", CACHE, "--tiles", s, "--out", "pilot7",
-                                    "--grid", 2, "--workers", a.workers, "--halo", 250, "--smooth"], W, logs)
+                                    "--grid", 2, "--workers", a.workers, "--halo", 250, "--contacts", *devices], W, logs)
         times["volumes"] = step("volumes", [PY, E / "volumes.py", "pilot7", "--cache", CACHE, "--out", "smooth7",
                                             "--smooth", "--workers", a.workers], W, logs)
         times["lines"] = step("lines", [PY, E / "roof_lines.py", "smooth7"], W, logs)
@@ -160,6 +166,9 @@ def main():
             shutil.copy(rep, O / "volumes_report.json")
         shutil.rmtree(W)
         times["total"] = time.time() - t0
+        (O / "reconstruction.json").write_text(json.dumps(dict(
+            gpus=a.gpus, workers=max(a.workers, len(a.gpus or []))
+        ), indent=1))
         (O / "timings.json").write_text(json.dumps({k: round(v, 1) for k, v in times.items()}, indent=1))
         (O / "policy.txt").write_text(f"{a.policy} {'regular-policy code' if NEW_API else 'pre-regular code'}\n")
         (O / "DONE").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
