@@ -40,18 +40,24 @@ def ground_plane(p, g):
 
 
 def score(A, z, planes, xp):
-    # Score triplets in batches. Both backends operate on local float32 coordinates.
-    X = xp.asarray(A, dtype=xp.float32)
-    y = xp.asarray(z, dtype=xp.float32)
-    coeff = xp.asarray(planes.T, dtype=xp.float32)
-    s = xp.zeros(len(planes), dtype=xp.float32)
+    if xp is not np:
+        from gpu_score import winner
+
+        best = winner(A, z, planes, xp)
+        if best is not None:
+            return best
+    # CPU reference, also used for small jobs and close GPU votes.
+    X = np.asarray(A, dtype=np.float32)
+    y = np.asarray(z, dtype=np.float32)
+    coeff = np.asarray(planes.T, dtype=np.float32)
+    s = np.zeros(len(planes), dtype=np.float32)
     for i in range(0, len(X), 4096):
         buf = X[i : i + 4096] @ coeff
         buf -= y[i : i + 4096, None]
-        xp.abs(buf, out=buf)
+        np.abs(buf, out=buf)
         buf /= 0.24
-        xp.subtract(1, buf, out=buf)
-        xp.maximum(0, buf, out=buf)
+        np.subtract(1, buf, out=buf)
+        np.maximum(0, buf, out=buf)
         s += buf.sum(axis=0)
     return int(s.argmax().item())
 
