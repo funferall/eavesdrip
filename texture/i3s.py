@@ -168,20 +168,31 @@ def to_rgb(linear):
 
 def convert(out):
     dest = out / "buildings.slpk"
-    cli = shutil.which("tile-converter")
-    if not cli:
-        cli = next(
-            (
-                str(p)
-                for d in Path(__file__).resolve().parents
-                for p in [d / "node_modules" / ".bin" / "tile-converter"]
-                if p.is_file()
-            ),
-            None,
-        )
-    if not cli:
+    # Invoke Node directly for a local install. This works with Windows npm
+    # shims too and avoids routing user-supplied paths through cmd.exe.
+    cli = next(
+        (
+            d
+            / "node_modules"
+            / "@loaders.gl"
+            / "tile-converter"
+            / "bin"
+            / "converter.js"
+            for d in Path(__file__).resolve().parents
+            if (
+                d
+                / "node_modules"
+                / "@loaders.gl"
+                / "tile-converter"
+                / "bin"
+                / "converter.js"
+            ).is_file()
+        ),
+        None,
+    )
+    if cli is None:
         raise FileNotFoundError(
-            "Install @loaders.gl/tile-converter in texture/ or on PATH"
+            "Install Node dependencies with npm install --prefix texture"
         )
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         directory = Path(tmp)
@@ -191,6 +202,7 @@ def convert(out):
         source = directory / "tileset.json"
         shutil.copyfile(out / source.name, source)
         command = [
+            "node",
             cli,
             "convert",
             source,
@@ -201,6 +213,8 @@ def convert(out):
             "--slpk-lod-threshold",
             "65536",
             "--generate-normals",
+            # Lossless I3S Draco rejects some real wall strips in loaders.gl 5.0.10.
+            "--no-draco",
             "--max-input-bytes",
             "268435456",
             "--max-output-bytes",
@@ -214,8 +228,13 @@ def convert(out):
             "--name",
             "Buildings",
         ]
-        with (out / "conversion.json").open("w") as log:
-            subprocess.run(command, stdout=log, check=True)
+        raw = subprocess.check_output(command, text=True)
+        report = json.loads(raw)
+        if report["report"]["inputResources"] != report["report"]["outputResources"]:
+            raise ValueError("Partial scene layer conversion")
+        (out / "conversion.json").write_text(
+            json.dumps({key: report[key] for key in ("converter", "report")}, indent=2)
+        )
     with zipfile.ZipFile(dest) as z:
         if z.testzip() or not any("3dSceneLayer.json" in n for n in z.namelist()):
             raise ValueError("Invalid SLPK")

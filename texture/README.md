@@ -12,6 +12,7 @@ python -m unittest -v test_texture
 
 ```sh
 python -m texture result 2023.tif 2019.tif 2021.tif 2025.tif --out delivery --geoid -28.4 --cell 200 --workers 4 --gdb --slpk --ground
+python -m texture.check result delivery
 python -m http.server 8000 --directory delivery --bind 127.0.0.1
 ```
 
@@ -36,7 +37,7 @@ The windows, materials, use classes and floor counts are illustrative. Houses us
 |---|---|
 | `tileset.json` and GLBs | 3D Tiles 1.1. Each building belongs to one detail cell. Four adjacent cells share a simplified overview with replacement refinement. Bounds enclose the actual meshes even across grid lines. Each detailed glTF node carries its parent ID. |
 | `buildings.gdb` with `--gdb` | One Z-enabled Buildings multipatch per original parent, including the floor and original attributes. No image textures. The exporter checks the Esri layer definition and matches non-null IDs on read-back. |
-| `buildings.slpk` with `--slpk` | Textured I3S 3D Object layer. Wall strips are cut at bay boundaries and packed with roofs into one clamped atlas per cell. The converter generates normals. Scene lighting can differ from the unlit, directionally shaded web rendering. Scene features are grouped by cell. For individual buildings use the geodatabase. |
+| `buildings.slpk` with `--slpk` | Textured I3S 3D Object layer. Wall strips are cut at bay boundaries and packed with roofs into one clamped atlas per cell. The converter generates normals and uses gzip-packed geometry. Its optional lossless I3S Draco pass rejected some real Cambridge triangles, so it is disabled for the SLPK. Scene lighting can differ from the unlit, directionally shaded web rendering. Scene features are grouped by cell. For individual buildings use the geodatabase. |
 | `run.json`, `lean_*.json`, `facades.json` | Stage times, byte counts, fitted tilts and measurement provenance. Validation and conversion reports accompany the relevant options. |
 
 In ArcGIS Pro add the SLPK to a global scene. Add the Buildings feature class to a scene with the matching vertical reference and use absolute heights. Compare layers separately to avoid overlapping geometry. The [3D Tiles layer](https://pro.arcgis.com/en/pro-app/latest/help/mapping/layer-properties/work-with-3d-tiles-layers.htm) is another display option. Check the target release with the actual data.

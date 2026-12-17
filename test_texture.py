@@ -11,17 +11,16 @@ from pathlib import Path
 import numpy as np
 import shapefile
 import shapely
-from pyproj import CRS
-
 from fast import Writer, put_mesh
+from pyproj import CRS
 
 available = all(
     importlib.util.find_spec(name) for name in ("rasterio", "mapbox_earcut", "PIL")
 )
 if available:
     import rasterio
-
     from texture.__main__ import main
+    from texture.check import verify
     from texture.export import Frame
     from texture.geometry import prism
     from texture.i3s import stage, unwrap
@@ -148,5 +147,10 @@ class TextureTests(unittest.TestCase):
                     ids.extend(node["extras"]["parent_id"] for node in doc["nodes"])
                     self.assertTrue(doc["images"])
             self.assertCountEqual(ids, records.keys())
+            self.assertEqual(verify(root, out)["detail"], 2)
+            del records["first"]
+            (out / "facades.json").write_text(json.dumps(records))
+            with self.assertRaisesRegex(ValueError, "Parent IDs"):
+                verify(root, out)
             with self.assertRaises(FileExistsError):
                 main(args)
