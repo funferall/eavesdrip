@@ -1,4 +1,9 @@
-"""Run two native Roofer candidates, optionally sharing a temporary LAS on local storage."""
+"""Run the native Roofer reconstruction, optionally sharing a temporary LAS on local storage.
+
+One run is the default. Use --runs 2 for a repeat run that hybrid_finish.py can use as
+a consistency check (--repeat). The repeat never changes which roof is chosen; it only
+rejects shells that Roofer does not reproduce.
+"""
 
 import argparse, json, shutil, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -41,9 +46,22 @@ def expand(src, dest):
     return dest
 
 
-def pair(root, exe, cloud, out, jobs=4, cache_las=False, serial=False, scratch=None):
-    if jobs < 1 or not cloud:
-        raise ValueError("Supply positive jobs and input clouds")
+def pair(
+    root,
+    exe,
+    cloud,
+    out,
+    jobs=4,
+    cache_las=False,
+    serial=False,
+    scratch=None,
+    runs=1,
+    complexity=None,
+    plane_epsilon=None,
+    simplify=False,
+):
+    if jobs < 1 or not cloud or runs not in (1, 2):
+        raise ValueError("Supply positive jobs, input clouds and one or two runs")
     files = [p.resolve(strict=True) for p in cloud]
     if len(set(files)) != len(files):
         raise ValueError("duplicate input path")
@@ -71,18 +89,26 @@ def pair(root, exe, cloud, out, jobs=4, cache_las=False, serial=False, scratch=N
                     retry=True,
                     precise=True,
                     keep_outline=True,
+                    complexity=complexity,
+                    plane_epsilon=plane_epsilon,
+                    simplify=simplify,
                 )
             )
             if not any((out / name).rglob("*.city.jsonl")):
                 raise ValueError("missing Roofer output")
 
-        with ThreadPoolExecutor(1 if serial else 2) as pool:
-            list(pool.map(run, ["first", "second"]))
+        names = ["first", "second"][:runs]
+        with ThreadPoolExecutor(1 if serial else len(names)) as pool:
+            list(pool.map(run, names))
     stats = dict(
         sources=list(map(str, files)),
         cache_las=cache_las,
         serial=serial,
         jobs_per_run=jobs,
+        runs=runs,
+        complexity=complexity,
+        plane_epsilon=plane_epsilon,
+        simplify=simplify,
         prepare_s=prep,
         elapsed_s=time.perf_counter() - start,
     )
@@ -106,5 +132,25 @@ if __name__ == "__main__":
     )
     p.add_argument(
         "--scratch", type=Path, help="Existing directory for temporary files"
+    )
+    p.add_argument(
+        "--runs",
+        type=int,
+        choices=[1, 2],
+        default=1,
+        help="2 adds a repeat run for hybrid_finish.py --repeat",
+    )
+    p.add_argument(
+        "--complexity",
+        type=float,
+        help="Roofer --complexity-factor (0-1). Lower gives simpler roofs",
+    )
+    p.add_argument(
+        "--plane-epsilon", type=float, help="Roofer --plane-detect-epsilon in metres"
+    )
+    p.add_argument(
+        "--simplify",
+        action="store_true",
+        help="Let Roofer drop near-duplicate outline vertices",
     )
     print(pair(**vars(p.parse_args())))

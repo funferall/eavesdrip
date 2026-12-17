@@ -50,6 +50,8 @@ def fit_rule(s, policy):
     dp = float(s["r_p90"]) - float(s["e_p90"])
     if not np.isfinite([dm, dp]).all():
         raise ValueError("fit")
+    if policy == "regular":
+        return regular_rule(s, dm, dp)
     if policy == "roofer-first" and s.get("loss_cells") in (None, ""):
         raise ValueError("rescore_required")
     if policy == "roofer-first" and int(s["loss_cells"]) >= 4:
@@ -72,6 +74,34 @@ def fit_rule(s, policy):
     ):
         raise ValueError("fit")
     return "simpler" if simple else "near_tie"
+
+
+# Regular policy: take Roofer's planar roof unless it is clearly wrong.
+# Limits in metres against the class 6 returns used for scoring.
+REGULAR = dict(
+    mae_cost=0.30,  # Roofer may be this much worse than V7 on mean error
+    tail_cost=0.90,  # ... and on 90th percentile error
+    max_mae=2.00,  # and never worse than this overall (towers, tree cover)
+    loss_m2=60.0,  # a misfit patch at least this big (1 m cells) is a lost feature
+    loss_share=0.20,  # ... or this share of the roof area
+)
+
+
+def regular_rule(s, dm, dp):
+    """Prefer Roofer's planar shell. Veto only large, clear losses of roof shape."""
+    area = max(float(s["area_m2"]), 1.0)
+    loss = int(s["loss_cells"] or 0)
+    if loss >= max(REGULAR["loss_m2"], REGULAR["loss_share"] * area):
+        raise ValueError("local_loss")
+    if dm <= 0 and dp <= 0.025:
+        return "strict"
+    if (
+        dm > REGULAR["mae_cost"]
+        or dp > REGULAR["tail_cost"]
+        or float(s["r_mae"]) > REGULAR["max_mae"]
+    ):
+        raise ValueError("fit")
+    return "regular"
 
 
 def candidate(obj, v, e, tri, prior, s, row, policy="strict"):
@@ -192,7 +222,8 @@ def _select(job):
         row["roof_hash"] = signature(obj, r)
         exact = other is not None and row["roof_hash"] == signature(other[1], other[2])
         row["matches_repeat"] = exact if repeat else None
-        row["repeat_check"] = "exact" if exact else "unverified"
+        # A single native run has nothing to repeat against.
+        row["repeat_check"] = "exact" if exact else ("unverified" if repeat else "single")
         if (
             s["state"] == "ok"
             and repeat
@@ -228,9 +259,7 @@ def _select(job):
     return row, v, f
 
 
-def run(
-    root, eaves, native, scores, out, repeat=None, workers=1, policy="roofer-first"
-):
+def run(root, eaves, native, scores, out, repeat=None, workers=1, policy="regular"):
     out.mkdir(parents=True, exist_ok=False)
     with (scores / "scores.csv").open() as f:
         qa = {r["PARENT_ID"]: r for r in csv.DictReader(f)}
@@ -297,10 +326,12 @@ if __name__ == "__main__":
     for k in ["root", "eaves", "native", "scores", "out"]:
         p.add_argument(k, type=Path)
     p.add_argument(
-        "--repeat", type=Path, help="Require identical exported solids in a second run"
+        "--repeat",
+        type=Path,
+        help="Optional second native run. Require identical or near-identical solids",
     )
     p.add_argument("--workers", type=int, default=1)
     p.add_argument(
-        "--policy", choices=["strict", "roofer-first"], default="roofer-first"
+        "--policy", choices=["strict", "roofer-first", "regular"], default="regular"
     )
     run(**vars(p.parse_args()))

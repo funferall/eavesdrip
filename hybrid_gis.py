@@ -24,7 +24,14 @@ from terrain import survey, aggregate, interpolate, pad, CELL, HALO, grid
 def floor(v, f):
     a, b, c = v[f].transpose(1, 0, 2)
     ids = f[vertical_component(a, b, c) < -1e-9]
-    p = sh.coverage_union_all(sh.polygons(v[ids, :2]))
+    tri = sh.polygons(v[ids, :2])
+    try:
+        p = sh.coverage_union_all(tri)
+    except sh.errors.GEOSException:
+        p = None
+    if p is None or p.geom_type != "Polygon" or not p.is_valid:
+        # Flat tiers can leave float slivers along shared wall lines.
+        p = sh.union_all(tri, grid_size=1e-6)
     if p.geom_type != "Polygon" or not p.is_valid:
         raise ValueError("invalid ground projection")
     return p, np.unique(ids)
@@ -156,7 +163,12 @@ def choose(base, rec, s, p, repeat, keep_parts, transfer_parts=False):
         )
     if rec.SOURCE == "V7":
         return parts, "V7", rec.DECISION
-    if rec.SOURCE != "ROOFER_V7BASE" or repeat not in ("True", "exact", "bounded"):
+    if rec.SOURCE != "ROOFER_V7BASE" or repeat not in (
+        "True",
+        "exact",
+        "bounded",
+        "single",
+    ):
         raise ValueError("Require repeated native reconstruction")
     if keep_parts and len(parts) > 1 and not transfer_parts:
         return parts, "V7", "retain_parts"
@@ -192,6 +204,28 @@ def choose(base, rec, s, p, repeat, keep_parts, transfer_parts=False):
         ):
             return parts, "V7", "retain_parts"
     return [("R" + rec.BID, "", "CORE", v, f)], "ROOFER", "accepted"
+
+
+def flatten(m, parts, plan, v, f, co, o, decision):
+    """Replace a single-piece V7 parent by flat height tiers when they fit."""
+    from tiers import build as tiers
+
+    q = m.query(pad(plan.bounds, 1))
+    q = q[q[:, 3] == 6, :3]
+    test = q[sh.contains_xy(plan.buffer(-0.2), *q[:, :2].T)]
+    h = surface(v, f, test)
+    ok = np.isfinite(h)
+    if ok.sum() < 50:
+        return parts, "V7", decision, dict(tier_state="tiers_sparse")
+    err = abs(h[ok] - test[ok, 2])
+    base = dict(v7_mae=float(err.mean()), v7_p90=float(np.quantile(err, 0.9)))
+    try:
+        x, t, stats = tiers(plan, q, co, o, base["v7_mae"], base["v7_p90"])
+    except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
+        return parts, "V7", decision, dict(base, tier_state=str(exc))
+    key, host, _, _, _ = parts[0]
+    stats.update(base, tier_state="accepted")
+    return [(key, host, "CORE", x, t)], "TIERS", decision + "+tiers", stats
 
 
 def columns(w, items):
@@ -243,13 +277,21 @@ def _feature(job, context=None):
         plan,
         qa.get("repeat_check", qa.get("matches_repeat")),
         keep_parts,
-        qa.get("policy") == "roofer-first",
+        qa.get("policy") in ("roofer-first", "regular"),
     )
     v, f, digest, prior = assemble(parts)
     if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
         raise ValueError("stale geometry")
     p, _ = floor(v, f)
     co, o = grade(v, f)
+    tier_info = {}
+    if source == "V7" and qa.get("policy") == "regular" and len(parts) == 1:
+        parts, source, decision, tier_info = flatten(
+            m, parts, plan, v, f, co, o, decision
+        )
+        if source == "TIERS":
+            v, f, digest, prior = assemble(parts)
+            p, _ = floor(v, f)
     info = terrain_delta(m, p, co, o, prior, raster)
     delta = round(info["candidate_m"], 7) if info["reason"] == "dem" else 0.0
     if delta:
@@ -307,14 +349,15 @@ def _feature(job, context=None):
         centroid_shift_m=p.centroid.distance(plan.centroid),
         outline_diff_m2=p.symmetric_difference(plan).area,
         **info,
-        **edge
+        **edge,
+        **tier_info,
     )
     common_values = [
         uid,
         rec.GROUP_KEY,
         digest,
         source,
-        "HYBRID" if source == "ROOFER" else base["METHOD"],
+        {"ROOFER": "HYBRID", "TIERS": "TIERS"}.get(source, base["METHOD"]),
         "REVIEW",
         info["reason"],
         decision,

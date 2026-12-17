@@ -28,6 +28,7 @@ def prepare(a):
     if not inputs:
         raise ValueError("No outline layers")
     seen = set()
+    straightened = 0
     crs = inputs[0].with_suffix(".prj").read_bytes()
     (a.root / "roofs.prj").write_bytes(crs)
     with shapefile.Writer(str(a.root / "roofs.shp"), shapeType=shapefile.POLYGON) as w:
@@ -41,9 +42,18 @@ def prepare(a):
                     if uid in seen:
                         raise ValueError("Duplicate owner")
                     seen.add(uid)
-                    w.shape(rec.shape)
+                    shape = rec.shape
+                    if getattr(a, "straighten", True):
+                        from straighten import straighten
+
+                        p, changed = straighten(
+                            sh.geometry.shape(shape.__geo_interface__)
+                        )
+                        straightened += changed
+                        shape = sh.orient_polygons(p, exterior_cw=True).__geo_interface__
+                    w.shape(shape)
                     w.record(uid)
-    print(len(seen), "owner roofprints")
+    print(len(seen), "owner roofprints,", straightened, "straightened")
     if not a.mask:
         return
     holes = {}
@@ -94,7 +104,13 @@ def native(a):
     if a.retry:
         cmd += ["--no-clear-insufficient"]
     if a.precise:
-        cmd += ["--no-simplify", "--cj-scale", "0.00001", "0.00001", "0.00001"]
+        if not getattr(a, "simplify", False):
+            cmd += ["--no-simplify"]
+        cmd += ["--cj-scale", "0.00001", "0.00001", "0.00001"]
+    if getattr(a, "complexity", None) is not None:
+        cmd += ["--complexity-factor", str(a.complexity)]
+    if getattr(a, "plane_epsilon", None) is not None:
+        cmd += ["--plane-detect-epsilon", str(a.plane_epsilon)]
     cmd.extend(
         [
             *(str(p.resolve()) for p in a.cloud),
@@ -205,6 +221,12 @@ if __name__ == "__main__":
             c.add_argument("owners", type=Path)
             c.add_argument(
                 "--mask", type=Path, help="Full source tile to produce an occluded LAS"
+            )
+            c.add_argument(
+                "--no-straighten",
+                dest="straighten",
+                action="store_false",
+                help="Keep traced outlines exactly (no snapping of near-axis edges)",
             )
         else:
             c.add_argument("out", type=Path)
