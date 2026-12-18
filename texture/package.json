@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "name": "eavesdrip-texture",
+  "type": "module",
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "@loaders.gl/tile-converter": "5.0.10",
+    "draco3d": "1.5.7",
+    "gltf-validator": "2.0.0-dev.3.10"
+  }
+}

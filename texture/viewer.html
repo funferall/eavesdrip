@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eavesdrip · Building survey</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/widgets.css">
+<style>
+html,body,#scene{width:100%;height:100%;margin:0;overflow:hidden}
+body{background:#cddbe0;color:#132d35;font:14px system-ui}
+aside{position:absolute;left:18px;top:18px;padding:13px 16px;background:#fffffff2;border-radius:7px;box-shadow:0 1px 6px #183e4922}
+strong{font-size:17px;letter-spacing:-.5px;margin-right:10px}
+button{font:inherit;font-size:13px;background:white;border:1px solid #ccc;border-radius:4px;padding:4px 9px;cursor:pointer;color:inherit}
+button:hover{background:#d9efec}
+#status{font-size:12px;margin-top:6px}
+</style>
+<div id="scene"></div>
+<aside><strong>Eavesdrip</strong><button id="home">Full tile</button> <button hidden id="terrain">Hide ground</button>
+<div id="status" role="status">Loading buildings…</div></aside>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js"></script>
+<script>
+async function showSurvey(){
+ const C=Cesium, status=document.querySelector('#status');
+ const viewer = new C.Viewer('scene',{globe:false,skyBox:false,skyAtmosphere:false,
+    baseLayer:false,baseLayerPicker:false,animation:false,timeline:false,geocoder:false,
+    homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,
+    infoBox:false,selectionIndicator:false,scene3DOnly:true,msaaSamples:1,requestRenderMode:true});
+ const scene=viewer.scene;
+ scene.backgroundColor=C.Color.fromCssColorString('#d9e3e5');
+ scene.fog.enabled=false;
+ const tiles=await C.Cesium3DTileset.fromUrl('tileset.json',{maximumScreenSpaceError:16});
+ scene.primitives.add(tiles);
+ const meta=await (await fetch('run.json')).json();
+ const label=meta.buildings.toLocaleString()+' buildings  ·  '+meta.measured.toLocaleString()+' with wall color from imagery';
+ status.textContent=label;
+ const failures=[];
+ tiles.tileFailed.addEventListener(e=>{failures.push(e.url);status.textContent='Tile failed to load. See console.';console.error(e.message)});
+ const look=(target,heading,pitch,range)=>{
+    viewer.camera.lookAt(target,new C.HeadingPitchRange(C.Math.toRadians(heading),C.Math.toRadians(pitch),range));
+    viewer.camera.lookAtTransform(C.Matrix4.IDENTITY);
+    scene.requestRender();
+ };
+ const reset=()=>look(tiles.boundingSphere.center,0,-57,tiles.boundingSphere.radius*2.48);
+ document.querySelector('#home').onclick=reset;
+ reset();
+ if(meta.ground){
+    const ground=await C.Model.fromGltfAsync({url:'ground.glb',modelMatrix:tiles.root.transform});
+    scene.primitives.add(ground);
+    const control=document.querySelector('#terrain');
+    control.hidden=false;
+    control.onclick=()=>{ground.show=!ground.show; control.textContent=ground.show?'Hide ground':'Show ground';scene.requestRender()};
+ }
+ window.survey={viewer,tiles,look,failures};
+}
+showSurvey().catch(e=>{document.querySelector('#status').textContent=e.message;console.error(e)});
+</script></html>

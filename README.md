@@ -1,5 +1,7 @@
 # Eavesdrip
 
+[Measured facades, Cesium 3D Tiles and ArcGIS Pro delivery](texture/README.md)
+
 [Current hybrid defaults, canopy infill and selection results](ROOFER_FIRST.md)
 
 [Windows Roofer, CityJSON and GeoPackage delivery](OPEN_DELIVERY.md)

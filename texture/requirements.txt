@@ -1,0 +1,4 @@
+-r ../requirements.txt
+Pillow>=10
+rasterio>=1.4,<2
+mapbox-earcut>=1.0,<3
