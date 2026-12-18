@@ -25,6 +25,14 @@ REFS = ["--roofprints", MB / "structures/cambridge/structures_poly_49.shp",
         "--parcels", MB / "parcels/cambridge/L3_SHP_M049_Cambridge/M049TaxPar_CY26_FY27.shp",
         "--assess", MB / "parcels/cambridge/L3_SHP_M049_Cambridge/M049Assess_CY26_FY27.dbf"]
 START = time.time()
+# The budget covers the whole campaign, not one process: a restart keeps the
+# first start time so sessions before it still count. Delete the file to reset.
+_start = SPOT / "budget_start.txt"
+if _start.exists():
+    START = float(_start.read_text())
+elif __name__ == "__main__":
+    SPOT.mkdir(parents=True, exist_ok=True)
+    _start.write_text(str(START))
 
 
 def log(msg):
