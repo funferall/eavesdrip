@@ -142,6 +142,16 @@ If a script says REFUSED, reject with that reason. Do NOT run render.py or repor
 Finish with one line per key: KEY decision fix MAE-before -> MAE-after."""
 
 
+def luna_keys(W, keys):
+    """Keys still to fix: not already decided (a batch cut short is resumed, not
+    redone), and with --no-new no missed roofprints (new buildings)."""
+    led = W / "ledger.csv"
+    decided = {r["key"] for r in csv.DictReader(led.open(encoding="utf-8"))} if led.exists() else set()
+    kinds = {r["key"]: r["kind"] for r in csv.DictReader((W / "candidates.csv").open(encoding="utf-8"))}
+    drop = [k for k in keys if k in decided or (ARGS.no_new and kinds.get(k) == "missed_roofprint")]
+    return [k for k in keys if k not in drop], drop
+
+
 def audit_keys(W):
     led = W / "ledger.csv"
     if not led.exists():
@@ -209,6 +219,8 @@ def main():
     ap.add_argument("--fixer", default="gpt-6-luna", choices=sorted(PRICES), help="model for the fix batches")
     ap.add_argument("--no-audit", action="store_true", help="skip the sol audit pass")
     ap.add_argument("--max-batches", type=int, help="stop after this many fix batches")
+    ap.add_argument("--no-new", action="store_true",
+                    help="fix existing buildings only: drop missed-roofprint keys (the fixer would invent buildings)")
     ARGS = ap.parse_args()
     global CITY, OWNERS, SPOT
     if ARGS.root:
@@ -277,6 +289,12 @@ def main():
             W = SPOT / o
             keys = [x for x in k.read_text().split() if x]
             if kind == "luna":
+                keys, dropped = luna_keys(W, keys)
+                if dropped:
+                    log(f"{o[-11:]} {k.stem}: skipped {len(dropped)} ({', '.join(dropped)})")
+                if not keys:
+                    k.with_suffix(".done").write_text("nothing left to fix")
+                    continue
                 p = launch(ARGS.fixer, luna_prompt(W, keys, ARGS.fixer.split("-")[-1]), W / "batches" / "out" / k.stem)
             else:
                 p = launch("gpt-6-sol", sol_prompt(W, keys), W / "batches" / "out" / k.stem)
