@@ -36,7 +36,23 @@ SUN /= np.linalg.norm(SUN)
 
 
 class Scene:
-    def __init__(self, features, yr, T, FP, PATCH, SWD, frame):
+    def __init__(
+        self,
+        features,
+        yr,
+        T,
+        FP,
+        PATCH,
+        SWD,
+        frame,
+        *,
+        terrain=None,
+        fitted=None,
+        contacts=None,
+        limit=1.5,
+    ):
+        self.terrain, self.contacts, self.limit = terrain, contacts, limit
+        self.fitted = fitted
         self.yr, self.T, self.FP, self.PATCH, self.SWD, self.frame = (
             yr,
             T,
@@ -121,6 +137,18 @@ class Scene:
                 b["geom"] = "mesh"
                 b["roof"] = t[roof]
                 b["wall"] = t[~roof]
+            if self.terrain is not None:
+                from .contact import fit
+
+                if b["geom"] == "blocks":
+                    b["wall"], self.contacts[pid]["detail"] = fit(
+                        b["wall"], self.terrain, self.limit, bottom=zb
+                    )
+                else:
+                    self.contacts[pid]["detail"] = self.contacts[pid]["solid"]
+                    # Use the original roof and material measurements. Only the
+                    # wall triangles are replaced, never the draped floor.
+                    b["wall"] = self.fitted.get(pid, b["wall"])
             _, ar = normals(b["roof"])
             b["ra"] = ar
             nw, aw = (
