@@ -40,6 +40,43 @@ class TestRoofer(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse(obj, v)
 
+    def test_large_shell_grid_snap(self):
+        from types import SimpleNamespace
+        from hybrid_gis import _rounding_only, assemble
+
+        obj, v = block()
+        v[:, :2] *= 20
+        v[:4, 2] += 4e-8
+        f, _, _, _, vol = parse(obj, v)
+        tri = v[f.ravel()]
+        shape = SimpleNamespace(points=tri[:, :2], z=tri[:, 2])
+        _, _, digest, snapped = assemble([("one", "", "CORE", np.round(v, 7), f)])
+        self.assertGreater(abs(snapped - vol), 1e-4)
+        self.assertTrue(_rounding_only(shape, vol, digest))
+        self.assertFalse(_rounding_only(shape, vol + 0.01, digest))
+        self.assertFalse(_rounding_only(shape, vol, "different shell"))
+
+    def test_joint_score_on_partial_coverage(self):
+        from hybrid_gis import _joint_score_matches
+
+        base = dict(
+            pieces=[
+                dict(
+                    attributes=dict(KIND="CORE", ROOF_N=1),
+                    xyz=[[0, 0, 5], [1, 0, 5], [0, 1, 5]],
+                    faces=[[0, 1, 2]],
+                )
+            ]
+        )
+        points = np.array([[0.2, 0.2, 5.1], [2, 2, 10]])
+        heights = np.array([5, 5])
+        score = dict(n="2", e_missing="1", joint="1", r_mae="0.1")
+        self.assertTrue(_joint_score_matches(base, score, points, heights))
+        for change in [dict(n=3), dict(joint=2), dict(e_missing=0), dict(r_mae=1)]:
+            self.assertFalse(
+                _joint_score_matches(base, score | change, points, heights)
+            )
+
     def test_grade(self):
         obj, v = block()
         f = parse(obj, v)[0]

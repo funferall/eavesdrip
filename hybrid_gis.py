@@ -263,6 +263,35 @@ def _open(cache, bounds, folder):
     _context = (m, (pad(bounds, HALO), g, r))
 
 
+def _rounding_only(shape, expected, digest):
+    """Verify both sides of the export grid snap on a single Roofer shell."""
+    xyz, _, inv, _ = unique_rows(np.c_[shape.points, shape.z])
+    faces = inv.reshape(-1, 3)
+    if abs(validate(xyz, faces) - expected) > 1e-4:
+        return False
+    # join hashes the canonical oriented triangles after the 1e-7 m snap.
+    return join([(xyz, faces)])[2] == digest
+
+
+def _joint_score_matches(base, score, test, height):
+    """Reproduce roofer_score.measure's comparison on shared roof returns."""
+    from roofer_score import v7
+
+    if not score.get("r_mae") or not int(score.get("e_missing") or 0):
+        return False
+    baseline = np.isfinite(surface(*v7(base), test))
+    shared = baseline & np.isfinite(height)
+    if (
+        len(test) != int(score["n"])
+        or (~baseline).sum() != int(score["e_missing"])
+        or shared.sum() != int(score["joint"])
+        or not shared.any()
+    ):
+        return False
+    joint_mae = abs(height[shared] - test[shared, 2]).mean()
+    return abs(joint_mae - float(score["r_mae"])) <= 0.01
+
+
 def _feature(job, context=None):
     m, raster = _context if context is None else context
     rec, shape, line, plan, qa, score, keep_parts, h_id, v_id = job
@@ -281,7 +310,12 @@ def _feature(job, context=None):
     )
     v, f, digest, prior = assemble(parts)
     if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
-        raise ValueError("stale geometry")
+        if not (
+            source == "ROOFER"
+            and decision == "accepted"
+            and _rounding_only(shape, rec.VOL_M3, digest)
+        ):
+            raise ValueError("stale geometry")
     p, _ = floor(v, f)
     co, o = grade(v, f)
     tier_info = {}
@@ -323,7 +357,8 @@ def _feature(job, context=None):
     if source == "ROOFER" and (
         not score.get("r_mae") or mae is None or abs(mae - float(score["r_mae"])) > 0.01
     ):
-        raise ValueError("roof scores inconsistent with current survey")
+        if not _joint_score_matches(base, score, test, height):
+            raise ValueError("roof scores inconsistent with current survey")
     base_z = float((np.asarray(p.centroid.coords[0]) - o) @ co[:2] + co[2] + delta)
     row = dict(
         mean_height_m=total / p.area,
