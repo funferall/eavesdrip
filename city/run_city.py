@@ -99,7 +99,7 @@ def main():
     CACHE.mkdir(parents=True, exist_ok=True)
     todo = [s for s in owners if not (CITY / "owners" / s / "DONE").exists()]
     log(f"{len(owners)} owners, {len(todo)} to run")
-    for n, s in enumerate(todo):
+    def one(n, s):
         O = CITY / "owners" / s
         W = CITY / "work" / s
         if W.exists():
@@ -176,7 +176,15 @@ def main():
         free = shutil.disk_usage(E).free / 2**30
         log(f"{s} done in {times['total'] / 60:.1f} min ({n + 1}/{len(todo)}), cache {len(list(CACHE.iterdir()))} tiles, "
             f"{free:.1f} GB free")
-    log("ALL OWNERS DONE")
+
+    failed = []
+    for n, s in enumerate(todo):
+        try:
+            one(n, s)
+        except Exception as e:  # one bad tile must not stall the rest; a rerun skips DONE tiles
+            failed.append(s)
+            log(f"{s} FAILED: {e}")
+    log(f"ALL OWNERS DONE, {len(failed)} failed: {[f[-6:] for f in failed]}" if failed else "ALL OWNERS DONE")
 
 
 if __name__ == "__main__":

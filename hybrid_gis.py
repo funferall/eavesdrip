@@ -203,6 +203,12 @@ def choose(base, rec, s, p, repeat, keep_parts, transfer_parts=False):
             sh.errors.GEOSException,
         ):
             return parts, "V7", "retain_parts"
+    try:
+        # A shell with downward faces above its floor (an overhang or canopy
+        # underside) has no single grade plane; _feature would stop the tile.
+        grade(v, f)
+    except (ValueError, np.linalg.LinAlgError):
+        return parts, "V7", "grade"
     return [("R" + rec.BID, "", "CORE", v, f)], "ROOFER", "accepted"
 
 
@@ -235,7 +241,9 @@ def flatten(m, parts, plan, v, f, co, o, decision, flat=False, target=None):
             except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
                 stats["tier_state"] = str(exc)
                 continue
-            new = [(key, host, "CORE", x, t)]
+            # On the 1e-7 m export grid, like V7 and Roofer pieces, so the piece
+            # volume equals the reassembled one (large prisms drift otherwise).
+            new = [(key, host, "CORE", np.rint(x * 1e7) / 1e7, t)]
             problem = unusable(new)
             if problem:
                 stats["tier_state"] = problem
@@ -249,6 +257,7 @@ def flatten(m, parts, plan, v, f, co, o, decision, flat=False, target=None):
     except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
         stats["tier_state"] = str(exc)
         return parts, "V7", decision, stats
+    x = np.rint(x * 1e7) / 1e7
     new = [(key, host, "CORE", x, t)]
     problem = unusable(new)
     if problem:
