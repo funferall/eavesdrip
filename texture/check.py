@@ -32,6 +32,72 @@ def glb(path):
         return json.loads(f.read(length))
 
 
+def check_scene(archive, layer, totals):
+    """Inspect the uncompressed position/normal/UV profile emitted by this exporter."""
+    import io
+
+    from PIL import Image
+
+    nodes = {}
+    for name in archive.namelist():
+        if not (name.startswith("nodepages/") and name.endswith(".json.gz")):
+            continue
+        for node in json.loads(gzip.decompress(archive.read(name)))["nodes"]:
+            require(node["index"] not in nodes, "Duplicate scene node")
+            nodes[node["index"]] = node
+    pending = [layer["nodePages"]["rootIndex"]]
+    seen, resources = set(), set()
+    counts = Counter()
+    while pending:
+        i = pending.pop()
+        require(i in nodes and i not in seen, "Bad I3S node reference")
+        seen.add(i)
+        node = nodes[i]
+        children = node.get("children", [])
+        for child in children:
+            require(
+                child in nodes and nodes[child]["parentIndex"] == i,
+                "Inconsistent scene hierarchy",
+            )
+        pending.extend(children)
+        if "mesh" not in node:
+            require(bool(children), "Empty I3S leaf")
+            continue
+        g = node["mesh"]["geometry"]
+        resource = g["resource"]
+        require(resource not in resources, "Duplicate scene geometry")
+        resources.add(resource)
+        prefix = f"nodes/{resource}/"
+        data = gzip.decompress(archive.read(prefix + "geometries/0.bin.gz"))
+        n, features = struct.unpack_from("<II", data)
+        require(
+            n == g["vertexCount"] and n > 0 and not n % 3
+            and features == g["featureCount"] == 1
+            and len(data) == 8 + 32 * n + 16,
+            "Unexpected I3S geometry layout",
+        )
+        values = np.frombuffer(data, "<f4", n * 8, 8)
+        require(np.isfinite(values).all(), "Nonfinite geometry")
+        normals = values[3*n:6*n].reshape(-1, 3)
+        require(np.allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-4), "Bad normals")
+        uv = values[6*n:]
+        require(uv.min() >= 0 and uv.max() <= 1, "UV outside texture atlas")
+        require(
+            struct.unpack_from("<II", data, len(data) - 8) == (0, n // 3 - 1),
+            "Invalid I3S face range",
+        )
+        texture = node["mesh"]["material"]["resource"]
+        with Image.open(io.BytesIO(archive.read(f"nodes/{texture}/textures/0.jpg"))) as image:
+            require(image.format == "JPEG", "Unexpected texture format")
+            image.load()
+        kind = "overview" if children else "detail"
+        counts[kind] += 1
+        totals[f"slpk_{kind}_triangles"] += n // 3
+    require(len(seen) == len(nodes), "Unreachable scene nodes")
+    for kind in ("detail", "overview"):
+        require(counts[kind] == totals[kind], f"I3S {kind} count mismatch")
+
+
 def verify(result, out):
     with shapefile.Reader(str(result / "buildings" / "parents.shp")) as r:
         parents = Counter(rec.PARENT_ID for rec in r.iterRecords())
@@ -122,6 +188,7 @@ def verify(result, out):
                 "Unexpected I3S reference",
             )
             require(z.testzip() is None, "SLPK CRC mismatch")
+            check_scene(z, layer, totals)
             totals["slpk_textures"] = sum(
                 name.endswith("textures/0.jpg") for name in z.namelist()
             )

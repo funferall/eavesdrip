@@ -49,3 +49,15 @@ The windows, materials, use classes and floor counts are illustrative. Houses us
 In ArcGIS Pro add the SLPK to a global scene. Add the Buildings feature class to a scene with the matching vertical reference and use absolute heights. Compare layers separately to avoid overlapping geometry. The [3D Tiles layer](https://pro.arcgis.com/en/pro-app/latest/help/mapping/layer-properties/work-with-3d-tiles-layers.htm) is another display option. Check the target release with the actual data.
 
 Work one owner tile at a time. The pipeline holds the RGB vintages and visibility grids in memory. [Loaders.gl](https://loaders.gl/docs/modules/tile-converter/cli-reference/tile-converter-v5) limits a single conversion to 1,000 meshes and 256 MiB input. The SLPK stage uses a temporary hierarchy before Draco compression. Split larger surveys upstream.
+
+## Optional ArcGIS Pro review
+
+The open-source export does not need ArcPy. For a separate desktop check, the following command targets ArcGIS Pro's Python Command Prompt. Provide a local blank project, the scene package, the extracted geodatabase and a new output directory.
+
+```bat
+python texture\pro_review.py C:\Maps\Blank.aprx C:\Delivery\Kendall.slpk C:\Delivery\buildings.gdb C:\Delivery\ProReview
+```
+
+This helper checks the multipatch schema, geometries and IDs, creates two in-memory global scenes and requests overview and detail PNGs for each. The project is never saved. It derives both camera positions from the package. Inspect the images for blank layers, terrain overlap, vertical offsets and texture placement. File creation alone cannot confirm visual correctness.
+
+The camera calculation was exercised on the Cambridge package. The ArcPy portion has not been run. It follows Esri's [project](https://pro.arcgis.com/en/pro-app/latest/arcpy/mapping/arcgisproject-class.htm), [map frame](https://pro.arcgis.com/en/pro-app/latest/arcpy/mapping/mapframe-class.htm) and [camera](https://pro.arcgis.com/en/pro-app/latest/arcpy/mapping/camera-class.htm) APIs.
