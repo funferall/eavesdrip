@@ -264,12 +264,14 @@ def main():
                 if not done.exists() and str(done) not in running:
                     todo.append(("sol", o, k))
         # Reap finished sessions.
+        reaped = False
         for d, (p, f, t0) in list(running.items()):
             if p.poll() is not None or time.time() - t0 > 3600:
                 kill_tree(p)
                 f.close()
                 Path(d).write_text(f"exit {p.returncode} after {(time.time() - t0) / 60:.1f} min")
                 del running[d]
+                reaped = True
                 log(f"finished {Path(d).parent.parent.name[-11:]} {Path(d).stem} ({(time.time() - t0) / 60:.1f} min)")
         cost, by = spend()
         if cost - last_cost > 0.5:
@@ -301,7 +303,8 @@ def main():
             running[str(k.with_suffix(".done"))] = p
             log(f"started {kind} {o[-11:]} {k.stem} ({len(keys)} keys)")
         all_ready = (ndone == ntotal and len(ready) == ntotal) or bool(ARGS.only and ready)
-        if all_ready and not todo and not running:
+        # A batch just reaped may complete an owner whose sol audit is planned next pass.
+        if all_ready and not todo and not running and not reaped:
             break
         if over and not running:
             log(f"BUDGET reached (${cost:.2f}); stopping")
