@@ -71,23 +71,29 @@ def check_scene(archive, layer, totals):
         data = gzip.decompress(archive.read(prefix + "geometries/0.bin.gz"))
         n, features = struct.unpack_from("<II", data)
         require(
-            n == g["vertexCount"] and n > 0 and not n % 3
+            n == g["vertexCount"]
+            and n > 0
+            and not n % 3
             and features == g["featureCount"] == 1
             and len(data) == 8 + 32 * n + 16,
             "Unexpected I3S geometry layout",
         )
         values = np.frombuffer(data, "<f4", n * 8, 8)
         require(np.isfinite(values).all(), "Nonfinite geometry")
-        normals = values[3*n:6*n].reshape(-1, 3)
-        require(np.allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-4), "Bad normals")
-        uv = values[6*n:]
+        normals = values[3 * n : 6 * n].reshape(-1, 3)
+        require(
+            np.allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-4), "Bad normals"
+        )
+        uv = values[6 * n :]
         require(uv.min() >= 0 and uv.max() <= 1, "UV outside texture atlas")
         require(
             struct.unpack_from("<II", data, len(data) - 8) == (0, n // 3 - 1),
             "Invalid I3S face range",
         )
         texture = node["mesh"]["material"]["resource"]
-        with Image.open(io.BytesIO(archive.read(f"nodes/{texture}/textures/0.jpg"))) as image:
+        with Image.open(
+            io.BytesIO(archive.read(f"nodes/{texture}/textures/0.jpg"))
+        ) as image:
             require(image.format == "JPEG", "Unexpected texture format")
             image.load()
         kind = "overview" if children else "detail"
@@ -120,6 +126,38 @@ def verify(result, out):
     found = Counter()
     uris = set()
     totals = Counter()
+
+    if (out / "run.json").exists():
+        run = json.loads((out / "run.json").read_text())
+        if run.get("contact") is not None:
+            from .contact import summarize
+
+            doc = json.loads((out / "contact.json").read_text())
+            contacts = doc["buildings"]
+            require(parents == Counter(contacts.keys()), "Missing foundation checks")
+            require(doc["tolerance_m"] == 0.005, "Unexpected contact tolerance")
+            for kind in ("solid", "detail", "overview"):
+                records = [item[kind] for item in contacts.values()]
+                for rec in records:
+                    if rec["status"] == "fitted":
+                        require(
+                            0 <= rec["after_max_m"] <= doc["tolerance_m"]
+                            and 0 <= rec["before_max_m"] <= doc["max_shift_m"],
+                            "Foundation outside fit tolerance",
+                        )
+                    else:
+                        require(
+                            rec["status"] == "review"
+                            and rec["reason"]
+                            and rec["after_max_m"] == rec.get("before_max_m"),
+                            "Invalid foundation review record",
+                        )
+                summary = summarize(records)
+                require(
+                    summary == doc["summary"][kind] == run["contact"][kind],
+                    "Inconsistent foundation totals",
+                )
+                totals[kind + "_fitted"] = summary["fitted"]
 
     def visit(node, ancestor=None):
         box = np.asarray(node["boundingVolume"]["box"])

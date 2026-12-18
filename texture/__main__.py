@@ -14,7 +14,7 @@ import shapefile
 import shapely
 from pyproj import CRS
 
-from .export import Frame, multipatch, tiles
+from .export import Frame, fitted_layer, multipatch, tiles
 from .facades import measure_patch
 from .measure import Scene
 from .relief import estimate
@@ -113,11 +113,28 @@ def main(argv=None):
         type=Path,
         help="Optional Roofer inputs/roofs.shp instead of buildings/plans.shp",
     )
-    p.add_argument(
+    geo = p.add_mutually_exclusive_group(required=True)
+    geo.add_argument(
+        "--geoid-grid",
+        type=Path,
+        help="NOAA us_noaa_g2018u0.tif for NAD83(2011) + NAVD88",
+    )
+    geo.add_argument(
         "--geoid",
         type=float,
-        required=True,
-        help="Ellipsoid minus survey height in m, e.g. -28.4 for the Cambridge trial",
+        help="Legacy approximate constant in metres, no DEM fitting",
+    )
+    p.add_argument(
+        "--epoch", type=float, help="Coordinate epoch in decimal years, default 2010.0"
+    )
+    p.add_argument(
+        "--max-shift",
+        type=float,
+        default=1.5,
+        help="Review instead of fitting above this shift in metres",
+    )
+    p.add_argument(
+        "--keep-base", action="store_true", help="Disable DEM fitting in grid mode"
     )
     p.add_argument("--cell", type=int, default=200)
     p.add_argument("--style", choices=["measured", "measured_ai"], default="measured")
@@ -150,7 +167,11 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.workers < 1:
         p.error("Require positive worker count")
-    if a.cell <= 0 or not np.isfinite(a.geoid):
+    if a.geoid is not None and a.epoch is not None:
+        p.error("--epoch requires --geoid-grid")
+    if not np.isfinite(a.max_shift) or a.max_shift <= 0:
+        p.error("Require positive finite shift limit")
+    if a.cell <= 0 or (a.geoid is not None and not np.isfinite(a.geoid)):
         p.error("Require positive cell and finite geoid")
     if a.style == "measured_ai":
         if not a.swatches or not all(
@@ -174,6 +195,27 @@ def main(argv=None):
 
     d = a.result / "buildings"
     features, plans, survey, crs = inputs(d, a.roofs or d / "plans.shp")
+    with rasterio.open(a.orthos[0]) as ortho:
+        bounds = ortho.bounds
+        center = (
+            (bounds.left + bounds.right) * 0.5,
+            (bounds.top + bounds.bottom) * 0.5,
+        )
+    frame = Frame(
+        survey,
+        center,
+        a.geoid,
+        grid=a.geoid_grid,
+        epoch=2010.0 if a.epoch is None else a.epoch,
+    )
+    dem = a.result / "grids" / "dem.tif"
+    terrain = contacts = display = counts = None
+    if a.geoid_grid and not a.keep_base:
+        from .contact import Terrain, prepare, save_report
+
+        terrain = Terrain(dem, survey)
+        fitted, contacts, display = prepare(features, terrain, a.max_shift)
+        mark("inputs_and_fit")
     patch = {}
     if a.patches:
         for k, v in json.loads((a.patches / "patches.json").read_text()).items():
@@ -181,20 +223,35 @@ def main(argv=None):
     mark("inputs")
     years, T = imagery(a.orthos, features, crs, out, a.workers)
     mark("imagery_and_lean")
-    _, h, w = next(iter(years.values()))["O"].shape
-    frame = Frame(crs, (T.c + T.a * w / 2, T.f + T.e * h / 2), a.geoid)
-    scene = Scene(features, years, T, plans, patch, a.swatches, frame)
+    scene = Scene(
+        features,
+        years,
+        T,
+        plans,
+        patch,
+        a.swatches,
+        frame,
+        terrain=terrain,
+        fitted=display,
+        contacts=contacts,
+        limit=a.max_shift,
+    )
     mark("measurement")
     records = tiles(scene, out, a.cell)
+    if contacts is not None:
+        counts = save_report(out, contacts, a.max_shift)
+        print("Foundation fit", counts, flush=True)
     if a.ground:
         from .preview import ground
 
-        ground(scene, a.result / "grids" / "dem.tif", out / "ground.glb", crs)
+        ground(scene, dem, out / "ground.glb", crs)
     shutil.copyfile(Path(__file__).with_name("viewer.html"), out / "viewer.html")
     del scene, years, features
     mark("tiles")
     if a.gdb:
         multipatch(d / "parents.shp", out, survey, records)
+        if contacts is not None:
+            fitted_layer(out, survey, fitted, contacts)
         mark("multipatch")
     if a.slpk:
         from .i3s import convert
@@ -216,6 +273,8 @@ def main(argv=None):
         style=a.style,
         cell=a.cell,
         geoid=a.geoid,
+        geodesy=frame.metadata(),
+        contact=counts,
         compression=a.compression,
         seconds=times,
         total_seconds=round(time.perf_counter() - start, 3),

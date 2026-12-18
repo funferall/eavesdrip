@@ -1,5 +1,7 @@
 # Cambridge whole-tile test
 
+This page records the original constant-offset experiment. See [Placement and QA](PLACEMENT.md) for the updated export and [the current command](README.md#cambridge-example).
+
 **1,351 buildings on 2.25 km²** | **1,344 with image-derived wall colors** | **179.65 seconds for texturing and export**
 
 The test paired MassGIS ortho tile **19TCG270920** with USGS LiDAR tile **19TCG327692**. The 1,500 × 1,500 m square spans Kendall Square and nearby residential blocks in Cambridge. The southwest corner is (327000, 4692000) in EPSG:6348. Survey heights are NAVD88 metres (EPSG:5703). The web and scene layers use the handoff's approximate −28.4 m separation to get ellipsoidal heights. Check this offset locally before overlaying precision data.

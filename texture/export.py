@@ -5,36 +5,10 @@ import subprocess
 from collections import defaultdict
 
 import numpy as np
-from pyproj import Transformer
 
+from .geodesy import Frame as Frame
 from .geometry import prism
 from .gltfw import GLB, weld
-
-
-class Frame:
-    """The projected grid can differ from local east/north in both scale and orientation."""
-
-    def __init__(self, crs, center, geoid):
-        self.geoid = geoid
-        self.geo = Transformer.from_crs(crs, 4326, always_xy=True)
-        self.xyz = Transformer.from_crs(4979, 4978, always_xy=True)
-        lon, lat = self.geo.transform(*center)
-        self.origin = np.array(self.xyz.transform(lon, lat, geoid))
-        lo, la = np.radians([lon, lat])
-        east = [-np.sin(lo), np.cos(lo), 0]
-        up = [np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)]
-        self.rotation = np.c_[east, np.cross(up, east), up]
-
-    def enu(self, p):
-        lon, lat = self.geo.transform(*p[:, :2].T)
-        coords = np.column_stack(self.xyz.transform(lon, lat, p[:, 2] + self.geoid))
-        return (coords - self.origin) @ self.rotation
-
-    def transform(self):
-        m = np.eye(4)
-        m[:3, :3] = self.rotation
-        m[:3, 3] = self.origin
-        return m.T.ravel().tolist()
 
 
 def box(limits):
@@ -66,6 +40,12 @@ def overview(scene, buildings, records):
         rec = records[uid]
         height = max(0.1, rec["eave_m"])
         roof, wall = prism(scene.FP[uid].simplify(0.45), b["zb"], b["zb"] + height)
+        if scene.terrain is not None:
+            from .contact import fit
+
+            wall, scene.contacts[uid]["overview"] = fit(
+                wall, scene.terrain, scene.limit, bottom=b["zb"]
+            )
         for t, key in [(roof, "roof_rgb"), (wall, "wall_rgb")]:
             pts.append(t.reshape(-1, 3))
             colors.append(np.broadcast_to(np.array(rec[key]) / 255, (3 * len(t), 3)))
@@ -135,7 +115,7 @@ def tiles(scene, out, cell):
     return records
 
 
-def multipatch(parents, out, crs, records):
+def multipatch(parents, out, crs, records, layer="Buildings"):
     """Preserve the closed triangles. Do not turn a visualization shell into a survey solid."""
     db = out / "buildings.gdb"
     # TINZ maps to a polygon layer on GDAL 3.10. GeometryCollectionZ selects
@@ -145,12 +125,13 @@ def multipatch(parents, out, crs, records):
             "ogr2ogr",
             "-f",
             "OpenFileGDB",
+            *(["-update"] if db.exists() else []),
             db,
             parents,
             "-nlt",
             "GEOMETRYCOLLECTIONZ",
             "-nln",
-            "Buildings",
+            layer,
             "-a_srs",
             crs.to_wkt(),
             "-lco",
@@ -164,10 +145,10 @@ def multipatch(parents, out, crs, records):
     def sql(query):
         return subprocess.check_output(["ogrinfo", db, "-sql", query], text=True)
 
-    definition = sql("GetLayerDefinition Buildings")
+    definition = sql(f"GetLayerDefinition {layer}")
     if "esriGeometryMultiPatch" not in definition or "<HasZ>true" not in definition:
         raise ValueError("GDAL did not create a Z-enabled multipatch class")
-    rows = sql("SELECT PARENT_ID FROM Buildings WHERE SHAPE IS NOT NULL")
+    rows = sql(f"SELECT PARENT_ID FROM {layer} WHERE SHAPE IS NOT NULL")
     ids = [
         x.split(" = ", 1)[1]
         for x in rows.splitlines()
@@ -175,3 +156,35 @@ def multipatch(parents, out, crs, records):
     ]
     if sorted(ids) != sorted(records):
         raise ValueError("Multipatch read-back failed")
+
+
+def fitted_layer(out, crs, fitted, records):
+    """Use a separate layer so survey volumes, hashes and grades remain authoritative."""
+    import tempfile
+    from pathlib import Path
+
+    from fast import Writer, put_mesh
+    from partition import volume
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        path = Path(tmp) / "Fitted.shp"
+        with Writer(str(path), shapeType=31) as w:
+            w.field("PARENT_ID", "C", 35)
+            w.field("FIT_STATE", "C", 12)
+            w.field("REASON", "C", 60)
+            for field in ("BEFORE_M", "AFTER_M", "VOL_M3"):
+                w.field(field, "N", 22, 7)
+            for uid, triangles in fitted.items():
+                r = records[uid]["solid"]
+                v = triangles.reshape(-1, 3)
+                f = np.arange(len(v)).reshape(-1, 3)
+                put_mesh(w, v, f)
+                w.record(
+                    uid,
+                    r["status"],
+                    r.get("reason", ""),
+                    r.get("before_max_m"),
+                    r.get("after_max_m"),
+                    volume(v, f),
+                )
+        multipatch(path, out, crs, fitted, layer="Buildings_Fitted")
