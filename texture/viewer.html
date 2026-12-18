@@ -23,11 +23,11 @@ async function showSurvey(){
  const viewer = new C.Viewer('scene',{globe:false,skyBox:false,skyAtmosphere:false,
     baseLayer:false,baseLayerPicker:false,animation:false,timeline:false,geocoder:false,
     homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,
-    infoBox:false,selectionIndicator:false,scene3DOnly:true,requestRenderMode:true});
+    infoBox:false,selectionIndicator:false,scene3DOnly:true,msaaSamples:1,requestRenderMode:true});
  const scene=viewer.scene;
  scene.backgroundColor=C.Color.fromCssColorString('#d9e3e5');
  scene.fog.enabled=false;
- const tiles=await C.Cesium3DTileset.fromUrl('tileset.json',{maximumScreenSpaceError:5});
+ const tiles=await C.Cesium3DTileset.fromUrl('tileset.json',{maximumScreenSpaceError:16});
  scene.primitives.add(tiles);
  const meta=await (await fetch('run.json')).json();
  const label=meta.buildings.toLocaleString()+' buildings  ·  '+meta.measured.toLocaleString()+' with wall color from imagery';
@@ -39,7 +39,7 @@ async function showSurvey(){
     viewer.camera.lookAtTransform(C.Matrix4.IDENTITY);
     scene.requestRender();
  };
- const reset=()=>look(tiles.boundingSphere.center,0,-57,tiles.boundingSphere.radius*2.15);
+ const reset=()=>look(tiles.boundingSphere.center,0,-57,tiles.boundingSphere.radius*2.48);
  document.querySelector('#home').onclick=reset;
  reset();
  if(meta.ground){

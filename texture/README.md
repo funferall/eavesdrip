@@ -8,6 +8,8 @@ npm install --prefix texture
 python -m unittest -v test_texture
 ```
 
+See the [Cambridge whole-tile test and replay instructions](KENDALL.md) for data URLs, timings and validation limits.
+
 ## Cambridge example
 
 ```sh
@@ -24,6 +26,10 @@ Open [the local Cesium viewer](http://127.0.0.1:8000/viewer.html). It loads Cesi
 - The default style is `measured` (Y). For Z, add `--style measured_ai --swatches DIR` with the handoff's brick, stone, concrete, clapboard and vinyl JPEGs. Only brightness comes from these synthetic swatches. No model download or inference is required. To blend in real rectified 15 cm wall crops, supply `--patches DIR` containing the handoff's patches.json and PNGs indexed by parent ID.
 - Use `--compression jpeg` for a Python-only tileset with compressed images and uncompressed geometry. Add `--validate` to run the Node validator in this mode. The default uses JPEG and Draco, validates each GLB before and after compression and reopens it through the Draco decoder. The Khronos validator alone does not decode the compressed stream.
 - `--ground` adds a separate downsampled DEM draped with the primary ortho for the viewer. It fills DEM voids from the nearest valid sample. Expect image ghosts around leaning towers and temporal differences. This preview surface is excluded from the building tiles and scene layer.
+
+For an optional ArcGIS table join, run `python -m texture.table delivery/facades.json delivery/facades.csv`. Join the CSV to Buildings on `PARENT_ID` for wall RGB, color source, representative roof RGB, estimated floor count and cell filename. The color fields describe the display model. The CSV leaves the closed multipatch geometry unchanged.
+
+For an independent geometry check with the GDAL Python bindings, run `python texture/check_gdb.py result/buildings/parents.shp delivery/buildings.gdb`. This compares every oriented triangle by building, allowing cyclic vertex rotations and 0.00001 m per coordinate for geodatabase quantization.
 
 ## What is measured
 

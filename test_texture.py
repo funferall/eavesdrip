@@ -1,5 +1,6 @@
 """Opt-in texture tests, skipped when only the base Eavesdrip environment is installed."""
 
+import csv
 import importlib.util
 import json
 import shutil
@@ -25,6 +26,7 @@ if available:
     from texture.geometry import prism
     from texture.i3s import stage, unwrap
     from texture.relief import estimate
+    from texture.table import write_table
 
 
 def fixture(root):
@@ -148,6 +150,13 @@ class TextureTests(unittest.TestCase):
                     self.assertTrue(doc["images"])
             self.assertCountEqual(ids, records.keys())
             self.assertEqual(verify(root, out)["detail"], 2)
+            write_table(out / "facades.json", out / "facades.csv")
+            with (out / "facades.csv").open(newline="") as f:
+                table = {r["PARENT_ID"]: r for r in csv.DictReader(f)}
+            self.assertEqual(table.keys(), records.keys())
+            self.assertEqual(
+                table["first"]["WALL_SOURCE"], records["first"]["sources"]["wall"]
+            )
             del records["first"]
             (out / "facades.json").write_text(json.dumps(records))
             with self.assertRaisesRegex(ValueError, "Parent IDs"):
