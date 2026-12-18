@@ -40,3 +40,7 @@ This placement test used all 1,351 archived parent multipatches from the origina
 | Overview display | 1,276 | 75 | 0.401 m | ≤ 0.005 m |
 
 The fitted solid profiles had 634,123 checks including repeated edge endpoints. The source and fitted solids had identical upward-facing roof triangles for all 1,279 accepted fits. The exporter left 42 solids unchanged to prevent wall inversions, 25 because a shift exceeded 1.5 m, three for missing DEM support, one for a shared roof vertex and one for ambiguous wall geometry. All counts describe this tile and the limits above. They do not certify every building against field measurements.
+
+The export took 241.9 seconds after input preparation, including 12.1 seconds to load and fit the solids. All 75 GLBs (58 detail, 16 overview, one terrain preview) passed Khronos validation before and after compression with zero errors or warnings. The SLPK hierarchy, 74 texture atlases and package checks passed. Across all three representations, 117 distinct parents have at least one review flag.
+
+The original GDB class matched 1,050,674 archived oriented triangles. The fitted class retained all 1,351 IDs and 1,326,260 triangles, with a maximum per-axis read-back difference under 0.000006 m. All 1,279 adjusted solids passed closed-mesh checks on read-back. Two unchanged review records already had degenerate triangles in the archived GDB, `c2f361abc690e5f218d0` and `6a8d2c9e75dc6dbe1485`. The latter also has a repeated directed edge. Keep them under review. This test did not include native ArcGIS Pro inspection.
