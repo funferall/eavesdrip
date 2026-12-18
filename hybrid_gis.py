@@ -327,12 +327,18 @@ def _open(cache, bounds, folder):
     _context = (m, (pad(bounds, HALO), g, r))
 
 
-def _rounding_only(shape, expected, digest):
-    """Verify both sides of the export grid snap on a single Roofer shell."""
+def _rounding_only(shape, expected, digest, prior=None):
+    """Verify both sides of the export grid snap on a single Roofer shell.
+
+    With prior, the shell was re-cut into the V7 parts (repartitioned): the
+    pieces cannot share its digest, so their total must equal the snapped shell.
+    """
     xyz, _, inv, _ = unique_rows(np.c_[shape.points, shape.z])
     faces = inv.reshape(-1, 3)
     if abs(validate(xyz, faces) - expected) > 1e-4:
         return False
+    if prior is not None:
+        return abs(validate(np.rint(xyz * 1e7) / 1e7, faces) - prior) <= 1e-4
     # join hashes the canonical oriented triangles after the 1e-7 m snap.
     return join([(xyz, faces)])[2] == digest
 
@@ -376,8 +382,10 @@ def _feature(job, context=None):
     if abs(prior - (rec.VOL_M3 if source == "ROOFER" else rec.V7_M3)) > 1e-4:
         if not (
             source == "ROOFER"
-            and decision == "accepted"
-            and _rounding_only(shape, rec.VOL_M3, digest)
+            and (
+                (decision == "accepted" and _rounding_only(shape, rec.VOL_M3, digest))
+                or (decision == "repartitioned" and _rounding_only(shape, rec.VOL_M3, digest, prior))
+            )
         ):
             raise ValueError("stale geometry")
     p, _ = floor(v, f)

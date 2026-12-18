@@ -114,7 +114,11 @@ def main():
             keep |= {t, *neighbours(t)}
         for c in list(CACHE.iterdir()):
             if c.name not in keep:
-                shutil.rmtree(c)
+                try:
+                    shutil.rmtree(c)
+                except OSError as e:  # a reader still has points.npy mapped: drop the marker so it is restaged
+                    (c / "info.json").unlink(missing_ok=True)
+                    log(f"cache {c.name[-6:]} not removed: {e}")
         t0 = time.time()
         times = {}
         for t in need:
