@@ -25,9 +25,13 @@ def main():
     ap.add_argument("--eps", type=float, default=0.25)
     ap.add_argument("--out", type=Path, default=CITY / "preview.html")
     ap.add_argument("--final", action="store_true", help="use final.city.json (with spot fixes) where present")
+    ap.add_argument("--owners", type=Path, default=CITY / "owners", help="folder of owner folders")
+    ap.add_argument("--only", nargs="+", help="just these owners (suffix match)")
+    ap.add_argument("--title", help="subtitle note, e.g. which policy built it")
     a = ap.parse_args()
     t0 = time.time()
-    owners = sorted(o for o in (CITY / "owners").iterdir() if (o / "DONE").exists())
+    owners = sorted(o for o in a.owners.iterdir() if (o / "DONE").exists()
+                    and (not a.only or any(o.name.endswith(x) for x in a.only)))
     bounds = [json.loads((o / "grids/grid.json").read_text())["bounds"] for o in owners]
     b = np.array(bounds)
     origin = np.array([(b[:, 0].min() + b[:, 2].max()) / 2, (b[:, 1].min() + b[:, 3].max()) / 2, 0.0])
@@ -74,7 +78,7 @@ def main():
     meta = dict(tiles=len(tiles), buildings=len(attrs), triangles=sum(t["tris"] for t in tiles),
                 median_mae=round(float(np.median(maes)), 2) if len(maes) else None,
                 over1=int((maes > 1).sum()), roofer=sum(r[6] == "ROOFER" for r in attrs),
-                total_tiles=24, built=time.strftime("%Y-%m-%d %H:%M"), final=a.final)
+                total_tiles=24, built=time.strftime("%Y-%m-%d %H:%M"), final=a.final, note=a.title)
     data = json.dumps(dict(meta=meta, tiles=tiles, attrs=attrs), separators=(",", ":"))
     html = (HERE / "preview_template.html").read_text(encoding="utf-8").replace("/*DATA*/null", data)
     a.out.write_text(html, encoding="utf-8")

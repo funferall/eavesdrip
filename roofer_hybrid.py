@@ -104,7 +104,21 @@ def regular_rule(s, dm, dp):
     return "regular"
 
 
-def candidate(obj, v, e, tri, prior, s, row, policy="strict"):
+# --flat: a Roofer roof the regular gates reject still beats a smoothed V7 mesh
+# when its own error stays inside these limits (metres, against class 6).
+FLAT_ROOFER = dict(mae_cost=0.60, max_mae=1.50)
+
+
+def relaxed_rule(s, exc):
+    dm = float(s["r_mae"]) - float(s["e_mae"])
+    if str(exc) not in ("fit", "local_loss") or not np.isfinite(dm):
+        raise exc
+    if dm > FLAT_ROOFER["mae_cost"] or float(s["r_mae"]) > FLAT_ROOFER["max_mae"]:
+        raise exc
+    return "relaxed_" + str(exc)
+
+
+def candidate(obj, v, e, tri, prior, s, row, policy="strict", flat=False):
     if s["state"] != "ok":
         raise ValueError(s["state"])
     if s["r_low_coverage"] == "True":
@@ -113,7 +127,12 @@ def candidate(obj, v, e, tri, prior, s, row, policy="strict"):
         raise ValueError("multipart")
     if int(s["joint"]) < 25 or int(s["r_missing"]) > 0.02 * int(s["n"]):
         raise ValueError("coverage")
-    row["fit_rule"] = fit_rule(s, policy)
+    try:
+        row["fit_rule"] = fit_rule(s, policy)
+    except ValueError as exc:
+        if not flat:
+            raise
+        row["fit_rule"] = relaxed_rule(s, exc)
     return rebase(obj, v, e, tri, prior, row)
 
 
@@ -208,7 +227,7 @@ def equivalent(first, second, area, row):
 
 
 def _select(job):
-    uid, line, s, native_item, other, repeat, policy = job
+    uid, line, s, native_item, other, repeat, policy, flat = job
     base = json.loads(line)
     v, f, *_ = join(
         [(np.array(t["xyz"]), np.array(t["faces"])) for t in base["pieces"]]
@@ -233,7 +252,7 @@ def _select(job):
             raise ValueError("repeat_changed")
         if s["state"] == "ok" and abs(float(s["e_volume"]) - prior) > 1e-5:
             raise ValueError("stale_baseline")
-        first = candidate(obj, r, v, f, prior, s, row, policy)
+        first = candidate(obj, r, v, f, prior, s, row, policy, flat)
         if repeat and not exact:
             attr, obj2, v2 = other
             if attr.get("rf_extrusion_mode") != "standard" or attr.get(
@@ -259,7 +278,9 @@ def _select(job):
     return row, v, f
 
 
-def run(root, eaves, native, scores, out, repeat=None, workers=1, policy="regular"):
+def run(root, eaves, native, scores, out, repeat=None, workers=1, policy="regular", flat=False):
+    if flat and policy != "regular":
+        raise ValueError("--flat needs --policy regular")
     out.mkdir(parents=True, exist_ok=False)
     with (scores / "scores.csv").open() as f:
         qa = {r["PARENT_ID"]: r for r in csv.DictReader(f)}
@@ -294,6 +315,7 @@ def run(root, eaves, native, scores, out, repeat=None, workers=1, policy="regula
                 reference.pop(uid, None),
                 repeat is not None,
                 policy,
+                flat,
             )
             for uid, line in old.items()
         )
@@ -333,5 +355,10 @@ if __name__ == "__main__":
     p.add_argument("--workers", type=int, default=1)
     p.add_argument(
         "--policy", choices=["strict", "roofer-first", "regular"], default="regular"
+    )
+    p.add_argument(
+        "--flat",
+        action="store_true",
+        help="Planar fallback: also take Roofer roofs within FLAT_ROOFER limits",
     )
     run(**vars(p.parse_args()))

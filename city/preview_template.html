@@ -64,11 +64,13 @@ const DATA = /*DATA*/null;
 const M = DATA.meta, A = DATA.attrs;
 const HEIGHT = ["#cce3fd","#b6d5f8","#9dc8f7","#84b9f3","#6aabf1","#519ced","#338ced","#257de0","#2370cd","#1b64be","#1757ac","#0f4a96","#0e3d7e"];
 const ERR = ["#fde6d6","#fbd0b3","#f9b98f","#f7a26c","#f58a4a","#f47230","#d9601f","#b34e17","#8c3c11"];
-const SRC = { ROOFER: "#257de0", V7: "#f47230", TIERS: "#00b894" }, SRC_NAME = { ROOFER: "Roofer (validated shell)", V7: "eavesdrip fallback (V7)", TIERS: "flat tiers (regular policy)" };
+// Three categories (the validated cap for a map): flat tiers and flat prisms share the aqua slot.
+const SRC = { ROOFER: "#257de0", V7: "#f47230", TIERS: "#00b894" }, SRC_NAME = { ROOFER: "Roofer planar roof", V7: "smoothed V7 mesh (blobby)", TIERS: "flat tiers or prism", PRISM: "flat prism (volume-matched)" };
+const SRC_KEY = s => s === "PRISM" ? "TIERS" : s;
 const NODATA = "#c4c8ce", PICK = "#f2a600";
 const fmt = (v, d = 1) => v == null ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
 
-document.getElementById("sub").textContent = `${M.tiles} of ${M.total_tiles} tiles finished · built ${M.built}${M.final ? " · with spot fixes" : ""}`;
+document.getElementById("sub").textContent = `${M.tiles} of ${M.total_tiles} tiles finished · built ${M.built}${M.final ? " · with spot fixes" : ""}${M.note ? " · " + M.note : ""}`;
 document.getElementById("stats").innerHTML = [
   [M.buildings.toLocaleString(), "buildings"], [M.triangles.toLocaleString(), "triangles shown"],
   [fmt(M.median_mae, 2) + " m", "median roof error"], [M.over1.toLocaleString(), "roofs off by > 1 m"]]
@@ -141,8 +143,8 @@ const MODES = {
   height: { color: a => ramp(HEIGHT, a[2], 0, 40), legend: () => gradient(HEIGHT, ["0 m", "10", "20", "30", "40+ m"], "Building height above its base") },
   mae: { color: a => a[3] == null ? new THREE.Color(NODATA) : ramp(ERR, a[3], 0, 1.5),
          legend: () => gradient(ERR, ["0 m", "0.5", "1.0", "1.5+ m"], "Roof error vs LiDAR (mean absolute)") + `<div style="margin-top:4px"><span class="chip"><i style="background:${NODATA}"></i>no LiDAR roof to compare</span></div>` },
-  source: { color: a => new THREE.Color(SRC[a[6]] || NODATA),
-            legend: () => Object.keys(SRC).map(k => `<span class="chip"><i style="background:${SRC[k]}"></i>${SRC_NAME[k]} · ${A.filter(a => a[6] === k).length.toLocaleString()}</span>`).join("") },
+  source: { color: a => new THREE.Color(SRC[SRC_KEY(a[6])] || NODATA),
+            legend: () => Object.keys(SRC).map(k => `<span class="chip"><i style="background:${SRC[k]}"></i>${SRC_NAME[k]} · ${A.filter(a => SRC_KEY(a[6]) === k).length.toLocaleString()}</span>`).join("") },
 };
 function gradient(stops, ticks, title) {
   return `<div>${title}</div><div class="ramp" style="background:linear-gradient(90deg,${stops.join(",")})"></div><div class="ticks">${ticks.map(t => `<span>${t}</span>`).join("")}</div>`;

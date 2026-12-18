@@ -66,7 +66,15 @@ def main():
     ap.add_argument("--policy", default="roofer-first", choices=["roofer-first", "strict", "regular"],
                     help="hybrid policy; keep one policy for the whole city (default matches the first 13 tiles)")
     ap.add_argument("--allow-mixed", action="store_true", help="allow a policy different from finished tiles")
+    ap.add_argument("--root", type=Path, help="write owners/, work/ and city.log here instead of runs/city "
+                    "(trials; the stage cache stays shared)")
+    ap.add_argument("--keep-work", action="store_true", help="keep work/<tile> so later stages can be rerun")
+    ap.add_argument("--flat", action="store_true", help="pass --flat to hybrid_finish.py (planar fallback)")
     a = ap.parse_args()
+    global CITY
+    if a.root:
+        CITY = a.root.resolve()
+        CITY.mkdir(parents=True, exist_ok=True)
     stems = sorted(p.stem for p in LAZ.glob("*.laz"))
     gi = grid_index(stems)
     inv = {v: k for k, v in gi.items()}
@@ -134,7 +142,8 @@ def main():
                                           "--jobs", a.jobs, "--serial", *runs], W, logs)
         if NEW_API:
             fin = [PY, E / "hybrid_finish.py", CACHE, "inputs", "smooth7", "nativePair/first", "result", *box,
-                   "--workers", a.workers, "--policy", a.policy, *(["--repeat", "nativePair/second"] if repeat else [])]
+                   "--workers", a.workers, "--policy", a.policy, *(["--repeat", "nativePair/second"] if repeat else []),
+                   *(["--flat"] if a.flat else [])]
         else:
             fin = [PY, E / "hybrid_finish.py", CACHE, "inputs", "smooth7", "nativePair/first", "nativePair/second",
                    "result", *box, "--workers", a.workers]
@@ -147,18 +156,19 @@ def main():
         D.mkdir(exist_ok=True)
         G.mkdir(exist_ok=True)
         for f in ("parents.city.json", "quality.csv", "audit.json", "validation.json"):
-            shutil.move(str(W / "distribution" / f), D / f)
+            (shutil.copy if a.keep_work else shutil.move)(str(W / "distribution" / f), D / f)
         subprocess.run(["ogr2ogr", "-f", "GPKG", str(D / "plans.gpkg"), str(W / "distribution" / "buildings.gpkg"),
                         "buildings"], check=True)
         for f in ("dem.tif", "dsm.tif", "roof_agl.tif", "grid.json"):
-            shutil.move(str(W / "result" / "grids" / f), G / f)
+            (shutil.copy if a.keep_work else shutil.move)(str(W / "result" / "grids" / f), G / f)
         for f in ("performance.json",):
             if (W / "result" / f).exists():
                 shutil.copy(W / "result" / f, O / f)
         rep = W / "smooth7" / "report.json"
         if rep.exists():
             shutil.copy(rep, O / "volumes_report.json")
-        shutil.rmtree(W)
+        if not a.keep_work:
+            shutil.rmtree(W)
         times["total"] = time.time() - t0
         (O / "timings.json").write_text(json.dumps({k: round(v, 1) for k, v in times.items()}, indent=1))
         (O / "policy.txt").write_text(f"{a.policy} {'regular-policy code' if NEW_API else 'pre-regular code'}\n")

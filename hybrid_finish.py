@@ -35,6 +35,7 @@ def finish(
     repeat=None,
     reference=None,
     policy="regular",
+    flat=False,
 ):
     if workers < 1:
         raise ValueError("workers must be positive")
@@ -53,6 +54,7 @@ def finish(
             *(["--repeat", repeat] if repeat is not None else []),
             "--policy",
             policy,
+            *(["--flat"] if flat else []),
         ),
         (
             "hybrid_gis",
@@ -66,6 +68,7 @@ def finish(
             "--keep-parts",
             "--grids-out",
             out / "grids",
+            *(["--flat"] if flat else []),
         ),
     ]
     timings = {}
@@ -86,6 +89,7 @@ def finish(
     report = dict(
         workers=workers,
         policy=policy,
+        flat=flat,
         stage_seconds=timings,
         seconds=sum(timings.values()),
         sha256=hashes,
@@ -121,5 +125,10 @@ if __name__ == "__main__":
     )
     p.add_argument(
         "--policy", choices=["strict", "roofer-first", "regular"], default="regular"
+    )
+    p.add_argument(
+        "--flat",
+        action="store_true",
+        help="Planar fallback: no parent keeps the smoothed V7 mesh (regular policy)",
     )
     finish(**vars(p.parse_args()))

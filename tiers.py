@@ -150,8 +150,13 @@ def solid(plan, tiers, co, o, zref):
     return v, f
 
 
-def build(plan, pts, co, o, base_mae, base_p90, area_limit=1.0):
-    """Return (v, f, stats) or raise ValueError when tiers do not fit."""
+def build(plan, pts, co, o, base_mae, base_p90, area_limit=1.0, relaxed=False, target_m3=None):
+    """Return (v, f, stats) or raise ValueError when tiers do not fit.
+
+    relaxed (the --flat fallback) drops the flat-share test, allows at most
+    RELAXED["max_tiers"] levels and a larger error cost, but requires the
+    volume to stay within RELAXED["volume"] of target_m3 (the V7 volume).
+    """
     from partition import validate
     from verify import topology
     from roofer_score import surface
@@ -164,6 +169,8 @@ def build(plan, pts, co, o, base_mae, base_p90, area_limit=1.0):
     t = nest(plan, regions(plan, pts, zref))
     if not t:
         raise ValueError("tiers_none")
+    if relaxed and len(t) > RELAXED["max_tiers"]:
+        raise ValueError("tiers_many")
     if t[0][0] < 2.0:
         raise ValueError("tiers_low")
     v, f = solid(plan, t, co, o, zref)
@@ -202,7 +209,43 @@ def build(plan, pts, co, o, base_mae, base_p90, area_limit=1.0):
     stats = dict(
         tiers=len(t), tier_mae=mae, tier_p90=p90, tier_flat=flat, tier_m3=vol
     )
+    if relaxed:
+        if (
+            mae > base_mae + RELAXED["mae_cost"]
+            or mae > RELAXED["max_mae"]
+            or target_m3 is None
+            or abs(vol / target_m3 - 1) > RELAXED["volume"]
+        ):
+            raise ValueError("tiers_fit")
+        return v, f, stats
     # Accept a modest loss for a level roof; pitched roofs fail the flat share.
     if flat < 0.6 or mae > base_mae + 0.20 or p90 > base_p90 + 0.60 or mae > 0.8:
         raise ValueError("tiers_fit")
     return v, f, stats
+
+
+# Limits for the relaxed tiers of the --flat fallback (metres; volume is a share).
+RELAXED = dict(max_tiers=3, mae_cost=0.50, max_mae=1.50, volume=0.05)
+
+
+def prism(plan, co, o, target_m3):
+    """One flat prism over the whole outline whose volume equals target_m3.
+
+    The last resort of the --flat fallback: planar, simple, and it keeps the
+    measured volume (so mean height) exactly; only roof shape detail is lost.
+    """
+    from partition import validate
+    from verify import topology
+
+    zref = float(np.r_[np.asarray(plan.centroid.coords[0]) - o, 1] @ co)
+    h = max(target_m3 / plan.area, 2.0)
+    for _ in range(3):
+        v, f = solid(plan, [(h, plan)], co, o, zref)
+        vol = validate(v, f)
+        if abs(vol - target_m3) <= 1e-4 * target_m3:
+            break
+        h = max(h + (target_m3 - vol) / plan.area, 2.0)
+    issue = topology(f, len(v))
+    if issue:
+        raise ValueError("prism_" + issue)
+    return v, f, dict(tiers=1, tier_m3=vol, prism_h_m=h)

@@ -76,21 +76,32 @@ def imap(fn, items):
     pending = collections.deque()
     items = iter(items)
     more = True
-    while True:
-        while more and len(pending) < _ahead:
+
+    def top_up():
+        # Limit unfinished jobs, not the window from the oldest one: a slow job
+        # at the head no longer stops new work from reaching idle workers.
+        # Finished results wait here in order; the second cap bounds them.
+        nonlocal more
+        while more and len(pending) < 2 * _ahead:
+            if sum(t not in _ready for t in pending) >= _ahead:
+                return
             try:
                 item = next(items)
             except StopIteration:
                 more = False
-                break
+                return
             ticket = next(_tickets)
             # Pickle here, so a bad argument fails in the caller.
             _jobs.put(pickle.dumps((_me, ticket, fn, item)))
             pending.append(ticket)
+
+    while True:
+        top_up()
         if not pending:
             return
         while pending[0] not in _ready:
             _step(0.005)
+            top_up()
         ok, value = _ready.pop(pending.popleft())
         if not ok:
             raise value

@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Cambridge eavesdrip: run comparison</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --ink:#1d1f23; --ink-2:#5b6068; --line:#dfe2e7; --panel:rgba(255,255,255,.95); }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:#eef0f3; }
+  #c { position:fixed; inset:0; display:block; }
+  #divider { position:fixed; top:0; bottom:0; left:50%; width:2px; margin-left:-1px; background:#fff; box-shadow:0 0 0 1px var(--line); pointer-events:none; }
+  .panel { position:fixed; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 2px 12px rgba(0,0,0,.08); }
+  .pane { top:14px; width:300px; padding:10px 12px; }
+  #p0 { left:14px; } #p1 { right:14px; }
+  .pane select { width:100%; font:inherit; font-weight:600; font-size:15px; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  .note { color:var(--ink-2); font-size:12px; margin:5px 0 6px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
+  .stat b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--ink-2); font-size:11.5px; }
+  #bar { top:14px; left:50%; transform:translateX(-50%); width:380px; padding:10px 12px; }
+  h1 { font-size:15px; margin:0 0 2px; } .sub { color:var(--ink-2); font-size:12px; margin-bottom:8px; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; margin-bottom:8px; }
+  .seg button { flex:1; border:0; background:#fff; padding:5px 4px; font:inherit; font-size:12.5px; color:var(--ink-2); cursor:pointer; }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.on { background:var(--ink); color:#fff; }
+  #legend { font-size:12px; color:var(--ink-2); }
+  .ramp { height:10px; border-radius:3px; margin:4px 0 2px; }
+  .ticks { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums; }
+  .chip { display:inline-flex; align-items:center; gap:6px; margin-right:12px; }
+  .chip i { width:12px; height:12px; border-radius:3px; display:inline-block; flex:none; }
+  #changes { left:14px; bottom:14px; width:400px; max-height:46vh; overflow:auto; padding:10px 12px; }
+  #info { right:14px; bottom:14px; width:400px; padding:10px 12px; display:none; }
+  h2 { font-size:13px; margin:0 0 6px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  td, th { padding:3px 4px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { color:var(--ink-2); font-weight:600; }
+  td.n, th.n { text-align:right; }
+  tr[data-t], tr[data-p] { cursor:pointer; } tr[data-t]:hover, tr[data-p]:hover { background:#f1f4f8; }
+  tr.on { background:#e8f1fc; }
+  #info td:first-child { color:var(--ink-2); white-space:nowrap; } #info td { word-break:break-word; }
+  .help { color:var(--ink-2); font-size:11.5px; }
+  #tip { position:fixed; pointer-events:none; background:var(--ink); color:#fff; font-size:12px; padding:5px 8px; border-radius:5px; display:none; white-space:nowrap; }
+  #loading { position:fixed; inset:0; display:grid; place-items:center; font-size:15px; color:var(--ink-2); }
+</style></head>
+<body>
+<canvas id="c"></canvas>
+<div id="divider"></div>
+<div id="loading">Loading geometry…</div>
+<div id="p0" class="panel pane"></div>
+<div id="p1" class="panel pane"></div>
+<div id="bar" class="panel">
+  <h1 id="title"></h1><div class="sub" id="sub"></div>
+  <div class="seg" id="modes"><button data-m="shape" class="on">Shape</button><button data-m="source">Source</button><button data-m="mae">Roof error</button><button data-m="height">Height</button></div>
+  <div id="legend"></div>
+  <div class="help" style="margin-top:6px">Both sides share one camera. Drag to pan · right-drag to orbit · wheel to zoom · click a building to compare it.</div>
+</div>
+<div id="changes" class="panel"></div>
+<div id="info" class="panel"><h2 id="ih"></h2><table id="it"></table></div>
+<div id="tip"></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","three-mesh-bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.7.6/build/index.module.js"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { MapControls } from "three/addons/controls/MapControls.js";
+let bvh = null;
+try { bvh = await import("three-mesh-bvh"); } catch (e) { console.warn("BVH unavailable, picking will be slower", e); }
+
+const DATA = /*DATA*/null;
+const M = DATA.meta, IDS = DATA.ids;
+// attrs: [pid, height, mae, p90, vol, area, source, decision, fit_rule, tier_state, vol_vs_v7_pct, tris, spotfix]
+// A run with spot fixes can hold several pieces per parent (pid), so byPid maps pid -> [indices].
+const HEIGHT = ["#cce3fd","#b6d5f8","#9dc8f7","#84b9f3","#6aabf1","#519ced","#338ced","#257de0","#2370cd","#1b64be","#1757ac","#0f4a96","#0e3d7e"];
+const ERR = ["#fde6d6","#fbd0b3","#f9b98f","#f7a26c","#f58a4a","#f47230","#d9601f","#b34e17","#8c3c11"];
+// Three categories (the validated cap for a map): flat tiers and flat prisms share the aqua slot.
+const SRC = { ROOFER: "#257de0", V7: "#f47230", TIERS: "#00b894" };
+const SRC_NAME = { ROOFER: "Roofer planar roof", V7: "smoothed V7 mesh (blobby)", TIERS: "flat tiers", PRISM: "flat prism (volume-matched)" };
+const SRC_KEY = s => s === "PRISM" ? "TIERS" : s;
+const CLAY = "#d3d6db", NODATA = "#c4c8ce", PICK = "#f2a600";
+const fmt = (v, d = 1) => v == null ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+document.getElementById("title").textContent = M.title;
+document.getElementById("sub").textContent = `Tile ${M.tile} · ${M.parents.toLocaleString()} buildings · built ${M.built}`;
+
+async function unpack(b64, Type) {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const ds = new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Type(await new Response(ds).arrayBuffer());
+}
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setScissorTest(true);
+const camera = new THREE.PerspectiveCamera(40, 1, 2, 20000);
+camera.up.set(0, 0, 1);
+const controls = new MapControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.maxPolarAngle = 1.45; controls.screenSpacePanning = false;
+const [bx0, by0, bx1, by1] = M.box;
+
+// One scene per run.
+const RUNS = [];
+for (const R of DATA.runs) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color("#eef0f3");
+  scene.add(new THREE.HemisphereLight("#ffffff", "#9aa1ab", 1.5));
+  const sun = new THREE.DirectionalLight("#ffffff", 1.7); sun.position.set(-0.5, -0.8, 1.2); scene.add(sun);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(bx1 - bx0 + 3000, by1 - by0 + 3000), new THREE.MeshBasicMaterial({ color: "#e4e7eb" }));
+  ground.position.set((bx0 + bx1) / 2, (by0 + by1) / 2, -2); scene.add(ground);
+  const edge = new THREE.BufferGeometry().setFromPoints([[bx0,by0],[bx1,by0],[bx1,by1],[bx0,by1],[bx0,by0]].map(([x, y]) => new THREE.Vector3(x, y, -1)));
+  scene.add(new THREE.Line(edge, new THREE.LineBasicMaterial({ color: "#9aa1ab" })));
+  const [pos, idx, starts] = await Promise.all([unpack(R.mesh.pos, Float32Array), unpack(R.mesh.idx, Uint32Array), unpack(R.mesh.starts, Uint32Array)]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  const col = new Float32Array(pos.length);
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.computeBoundingSphere();
+  if (bvh) g.boundsTree = new bvh.MeshBVH(g);
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.85, metalness: 0 }));
+  if (bvh) mesh.raycast = bvh.acceleratedRaycast;
+  scene.add(mesh);
+  const nv = pos.length / 3, byPid = new Map(), centre = [];
+  R.attrs.forEach((a, i) => {
+    if (!byPid.has(a[0])) byPid.set(a[0], []);
+    byPid.get(a[0]).push(i);
+    const s = starts[i], e = i + 1 < starts.length ? starts[i + 1] : nv;
+    let x = 0, y = 0, z = -1e9;
+    for (let v = s; v < e; v++) { x += pos[3*v]; y += pos[3*v+1]; z = Math.max(z, pos[3*v+2]); }
+    centre.push([x / (e - s), y / (e - s), z]);
+  });
+  RUNS.push({ ...R, scene, mesh, g, col, starts, nv, byPid, centre });
+}
+document.getElementById("loading").remove();
+
+const pane = [0, RUNS.length - 1];  // run shown in the left and right pane
+let mode = "shape", picked = -1;     // picked = shared parent index
+
+function ramp(stops, v, lo, hi) {
+  const f = Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (stops.length - 1);
+  const i = Math.min(Math.floor(f), stops.length - 2);
+  return new THREE.Color(stops[i]).lerp(new THREE.Color(stops[i + 1]), f - i);
+}
+function gradient(stops, ticks, title) {
+  return `<div>${title}</div><div class="ramp" style="background:linear-gradient(90deg,${stops.join(",")})"></div><div class="ticks">${ticks.map(t => `<span>${t}</span>`).join("")}</div>`;
+}
+const MODES = {
+  shape: { color: () => new THREE.Color(CLAY), legend: () => `<span class="chip"><i style="background:${CLAY}"></i>every building in one colour, to judge shape</span>` },
+  source: { color: a => new THREE.Color(SRC[SRC_KEY(a[6])] || NODATA),
+            legend: () => Object.keys(SRC).map(k => `<span class="chip"><i style="background:${SRC[k]}"></i>${k === "TIERS" ? "flat tiers or prism" : SRC_NAME[k]}</span>`).join("") },
+  mae: { color: a => a[2] == null ? new THREE.Color(NODATA) : ramp(ERR, a[2], 0, 1.5),
+         legend: () => gradient(ERR, ["0 m", "0.5", "1.0", "1.5+ m"], "Roof error vs LiDAR (mean absolute)") },
+  height: { color: a => ramp(HEIGHT, a[1], 0, 40), legend: () => gradient(HEIGHT, ["0 m", "10", "20", "30", "40+ m"], "Height above base") },
+};
+function paintOne(R, i) {
+  const c = R.attrs[i][0] === picked ? new THREE.Color(PICK) : MODES[mode].color(R.attrs[i]);
+  const s = R.starts[i], e = i + 1 < R.starts.length ? R.starts[i + 1] : R.nv;
+  for (let v = s; v < e; v++) { R.col[3*v] = c.r; R.col[3*v+1] = c.g; R.col[3*v+2] = c.b; }
+}
+function paint() {
+  for (const R of RUNS) { for (let i = 0; i < R.attrs.length; i++) paintOne(R, i); R.g.attributes.color.needsUpdate = true; }
+  document.getElementById("legend").innerHTML = MODES[mode].legend();
+}
+document.getElementById("modes").addEventListener("click", e => {
+  const m = e.target.dataset.m; if (!m) return;
+  mode = m; document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.m === m)); paint();
+});
+
+// Pane headers
+function paneHtml(k) {
+  const R = RUNS[pane[k]], s = R.stats;
+  return `<select data-k="${k}">${RUNS.map((r, j) => `<option value="${j}"${j === pane[k] ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select>
+    <div class="note">${esc(R.note)}</div>
+    <div class="stats">
+      <div class="stat"><b>${fmt(s.blobby_pct, 1)}%</b><span>still blobby (V7 mesh)</span></div>
+      <div class="stat"><b>${fmt(s.median_mae, 2)} m</b><span>median roof error</span></div>
+      <div class="stat"><b>${s.over1.toLocaleString()}</b><span>roofs off by &gt; 1 m</span></div>
+      <div class="stat"><b>${fmt(s.vol_median_pct, 1)}%</b><span>median volume change vs V7</span></div>
+      <div class="stat"><b>${(s.sources.ROOFER || 0).toLocaleString()}</b><span>Roofer roofs</span></div>
+      <div class="stat"><b>${((s.sources.TIERS || 0) + (s.sources.PRISM || 0)).toLocaleString()}</b><span>flat tiers + prisms</span></div>
+    </div>`;
+}
+function headers() {
+  for (const k of [0, 1]) document.getElementById("p" + k).innerHTML = paneHtml(k);
+}
+document.addEventListener("change", e => {
+  if (!e.target.matches(".pane select")) return;
+  pane[+e.target.dataset.k] = +e.target.value; headers(); changes(); if (picked >= 0) info(picked);
+});
+
+// What changed between the two panes
+let sel = null;
+function changes() {
+  const L = RUNS[pane[0]], Rr = RUNS[pane[1]];
+  const groups = new Map();
+  for (const [pid, js] of Rr.byPid) {
+    const is = L.byPid.get(pid); if (is == null) continue;
+    const b = L.attrs[is[0]], a = Rr.attrs[js[0]];
+    const split = js.length > 1 && is.length === 1 ? ` (split into pieces)` : "";
+    const key = `${b[6]} → ${a[6]}${split}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push([b, a]);
+  }
+  const rows = [...groups.entries()].sort((p, q) => q[1].length - p[1].length);
+  const med = v => { v = v.filter(x => Number.isFinite(x)).sort((p, q) => p - q); return v.length ? v[v.length >> 1] : null; };
+  let h = `<h2>${esc(L.label)} → ${esc(Rr.label)}: click a row to list its buildings</h2>
+    <table><tr><th>Source change</th><th class="n">Buildings</th><th class="n">Roof error change (median)</th></tr>` +
+    rows.map(([k, v]) => `<tr data-t="${esc(k)}" class="${k === sel ? "on" : ""}"><td>${esc(k)}</td><td class="n">${v.length.toLocaleString()}</td>
+      <td class="n">${fmt(med(v.map(([b, a]) => a[2] - b[2])), 2)} m</td></tr>`).join("") + `</table>`;
+  if (sel && groups.has(sel)) {
+    const list = groups.get(sel).sort((p, q) => q[1][5] - p[1][5]).slice(0, 60);
+    h += `<h2 style="margin-top:10px">${esc(sel)}: largest footprints first (click to fly)</h2>
+      <table><tr><th>Building</th><th class="n">Footprint</th><th class="n">Roof error</th><th class="n">Volume vs V7</th></tr>` +
+      list.map(([b, a]) => `<tr data-p="${a[0]}"><td>${esc(IDS[a[0]].slice(0, 12))}</td><td class="n">${fmt(a[5], 0)} m²</td>
+        <td class="n">${fmt(b[2], 2)} → ${fmt(a[2], 2)} m</td><td class="n">${fmt(a[10], 1)}%</td></tr>`).join("") + `</table>`;
+  }
+  document.getElementById("changes").innerHTML = h;
+}
+document.getElementById("changes").addEventListener("click", e => {
+  const t = e.target.closest("tr[data-t]");
+  if (t) { sel = t.dataset.t === sel ? null : t.dataset.t; changes(); return; }
+  const p = e.target.closest("tr[data-p]");
+  if (p) fly(+p.dataset.p);
+});
+
+// Selection and details
+function select(pid) {
+  const prev = picked; picked = pid;
+  for (const R of RUNS) {
+    for (const q of [prev, pid]) for (const i of R.byPid.get(q) || []) paintOne(R, i);
+    R.g.attributes.color.needsUpdate = true;
+  }
+  if (pid < 0) { document.getElementById("info").style.display = "none"; return; }
+  info(pid);
+}
+function info(pid) {
+  const cols = pane.map(k => RUNS[k]), get = cols.map(R => { const is = R.byPid.get(pid); return is == null ? null : R.attrs[is[0]]; });
+  const npieces = cols.map(R => (R.byPid.get(pid) || []).length);
+  const row = (name, f) => `<tr><td>${name}</td>${get.map(a => `<td>${a ? f(a) : "–"}</td>`).join("")}</tr>`;
+  document.getElementById("ih").textContent = `Building ${IDS[pid]}`;
+  document.getElementById("it").innerHTML = `<tr><th></th>${cols.map(R => `<th>${esc(R.label)}</th>`).join("")}</tr>` + [
+    row("Source", a => esc(SRC_NAME[a[6]] || a[6])),
+    row("Decision", a => esc(a[7])),
+    row("Roofer gate", a => esc(a[8] || "–")),
+    row("Tiers", a => esc(a[9] || "–")),
+    row("Roof error", a => a[2] == null ? "–" : fmt(a[2], 2) + " m mean · " + fmt(a[3], 2) + " m p90"),
+    row("Height", a => fmt(a[1]) + " m"),
+    row("Volume", a => a[4] == null ? "–" : a[4].toLocaleString() + " m³ (" + (a[10] == null ? "–" : (a[10] > 0 ? "+" : "") + fmt(a[10], 1) + "% vs V7") + ")"),
+    row("Footprint", a => fmt(a[5], 0) + " m²"),
+    row("Triangles", a => a[11].toLocaleString()),
+    `<tr><td>Pieces</td>${npieces.map(n => `<td>${n || "–"}${n > 1 ? " (split by spot fix; figures for piece 1)" : ""}</td>`).join("")}</tr>`,
+    row("Spot fix", a => esc(a[12] || "–")),
+  ].join("");
+  document.getElementById("info").style.display = "block";
+}
+function fly(pid) {
+  const R = RUNS.find(R => R.byPid.has(pid)), i = R.byPid.get(pid)[0], [x, y, z] = R.centre[i];
+  const r = Math.max(40, Math.sqrt(R.attrs[i][5] || 400) * 2.2);
+  controls.target.set(x, y, z * 0.4); camera.position.set(x - r * 0.6, y - r * 1.1, z + r * 0.9); select(pid);
+}
+
+// Picking: which pane, then a ray through that pane's viewport.
+const ray = new THREE.Raycaster(); if (bvh) ray.firstHitOnly = true;
+const ndc = new THREE.Vector2();
+function hit(ev) {
+  const W = innerWidth / 2, k = ev.clientX < W ? 0 : 1, R = RUNS[pane[k]];
+  ndc.set((ev.clientX - k * W) / W * 2 - 1, -ev.clientY / innerHeight * 2 + 1);
+  camera.aspect = W / innerHeight; camera.updateProjectionMatrix();
+  ray.setFromCamera(ndc, camera);
+  const h = ray.intersectObject(R.mesh, false)[0];
+  if (!h) return [-1, R];
+  const v = h.face.a, st = R.starts;
+  let lo = 0, hi = st.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (st[mid] <= v) lo = mid; else hi = mid - 1; }
+  return [R.attrs[lo][0], R];
+}
+let down = null;
+renderer.domElement.addEventListener("pointerdown", e => down = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener("pointerup", e => {
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) select(hit(e)[0]);
+});
+const tip = document.getElementById("tip");
+let last = 0;
+renderer.domElement.addEventListener("pointermove", e => {
+  if (!bvh || e.buttons || performance.now() - last < 60) return;
+  last = performance.now();
+  const [pid, R] = hit(e);
+  if (pid < 0) { tip.style.display = "none"; return; }
+  const a = R.attrs[R.byPid.get(pid)[0]];
+  tip.textContent = `${R.label}: ${SRC_NAME[a[6]] || a[6]} · roof error ${a[2] == null ? "–" : fmt(a[2], 2) + " m"}`;
+  tip.style.left = e.clientX + 14 + "px"; tip.style.top = e.clientY + 12 + "px"; tip.style.display = "block";
+});
+renderer.domElement.addEventListener("pointerleave", () => tip.style.display = "none");
+
+// Start on the busiest 400 m of the tile rather than the whole 1.5 km.
+{
+  const R = RUNS[0], cell = 400, n = new Map();
+  R.centre.forEach(([x, y]) => { const k = `${Math.floor(x / cell)},${Math.floor(y / cell)}`; n.set(k, (n.get(k) || 0) + 1); });
+  const [k0, k1] = [...n.entries()].sort((p, q) => q[1] - p[1])[0][0].split(",").map(Number);
+  const cx = (k0 + 0.5) * cell, cy = (k1 + 0.5) * cell;
+  controls.target.set(cx, cy, 0); camera.position.set(cx - 120, cy - 330, 300);
+}
+headers(); changes(); paint();
+function resize() { renderer.setSize(innerWidth, innerHeight, false); }
+addEventListener("resize", resize); resize();
+renderer.setAnimationLoop(() => {
+  controls.update();
+  const W = innerWidth / 2, H = innerHeight;
+  camera.aspect = W / H; camera.updateProjectionMatrix();
+  for (const k of [0, 1]) {
+    renderer.setViewport(k * W, 0, W, H); renderer.setScissor(k * W, 0, W, H);
+    renderer.render(RUNS[pane[k]].scene, camera);
+  }
+});
+</script>
+</body></html>

@@ -74,6 +74,9 @@ def ready_owners():
     gi = {s: (xs.index(owner_xy(s)[0]), ys.index(owner_xy(s)[1])) for s in stems}
     inv = {v: k for k, v in gi.items()}
     done = {s for s in stems if (OWNERS / s / "DONE").exists()}
+    if ARGS.only:
+        # Trials: the named owners alone; the mosaic uses whichever neighbours exist.
+        return [s for s in stems if s in done and any(s.endswith(o) for o in ARGS.only)], len(done), len(stems)
     out = []
     for s in stems:
         i, j = gi[s]
@@ -111,7 +114,7 @@ def prepare(owner):
     (W / "prepared.ok").write_text(str(len(keys)))
 
 
-def luna_prompt(W, keys):
+def luna_prompt(W, keys, by="luna"):
     allc = {r["key"]: r for r in csv.DictReader((W / "candidates.csv").open(encoding="utf-8"))}
     lines = []
     for k in keys:
@@ -126,7 +129,7 @@ In PowerShell: $SF = "{SF}"; $W = "{W}"
 Your keys (do exactly these, nothing else; other agents work in the same workspace on other keys):
 {chr(10).join(lines)}
 For each key: look.py, open the PNG and look; decide whether the flag is real; run the fix (the suggestion
-is a hint, the photo decides); look.py --fix, open it; then decide.py with --by luna. False alarms: decide.py KEY none reject.
+is a hint, the photo decides); look.py --fix, open it; then decide.py with --by {by}. False alarms: decide.py KEY none reject.
 If a script says REFUSED, reject with that reason. Do NOT run render.py or report.py.
 Finish with one line per key: KEY decision fix MAE-before -> MAE-after."""
 
@@ -167,6 +170,12 @@ buildings that are not in the 2025 photo.
 Finish with one line per key: KEY upheld|overturned and why (max 15 words)."""
 
 
+def kill_tree(p):
+    """codex.cmd runs node under cmd.exe: kill the whole tree, not just the shell."""
+    if p.poll() is None:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+
+
 def launch(model, prompt, out, effort="medium"):
     out.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CODEX_HOME=str(CODEX_HOME))
@@ -186,7 +195,19 @@ def main():
     ap.add_argument("--sessions", type=int, default=4)
     ap.add_argument("--budget", type=float, default=75.0)
     ap.add_argument("--batch", type=int, default=12)
+    ap.add_argument("--root", type=Path, help="trial root: spotfix/ and spotfix.log go here (default runs/city)")
+    ap.add_argument("--owners", type=Path, help="folder of owner folders, also the grid mosaic (default ROOT/owners)")
+    ap.add_argument("--only", nargs="+", help="spot-fix just these owners (suffix match), ignoring neighbour readiness")
+    ap.add_argument("--fixer", default="gpt-6-luna", choices=sorted(PRICES), help="model for the fix batches")
+    ap.add_argument("--no-audit", action="store_true", help="skip the sol audit pass")
+    ap.add_argument("--max-batches", type=int, help="stop after this many fix batches")
     ARGS = ap.parse_args()
+    global CITY, OWNERS, SPOT
+    if ARGS.root:
+        CITY = ARGS.root.resolve()
+        OWNERS, SPOT = CITY / "owners", CITY / "spotfix"
+    if ARGS.owners:
+        OWNERS = ARGS.owners.resolve()
     SPOT.mkdir(parents=True, exist_ok=True)
     running = {}  # done-marker path -> (proc, file, t0)
     last_cost = 0
@@ -206,11 +227,14 @@ def main():
             if not B.exists():
                 continue
             lb = sorted(B.glob("luna_*.keys"))
+            if ARGS.max_batches is not None:
+                lb = lb[:ARGS.max_batches]
             for k in lb:
                 done = k.with_suffix(".done")
                 if not done.exists() and str(done) not in running:
                     todo.append(("luna", o, k))
-            if lb and all(k.with_suffix(".done").exists() for k in lb) and not (B / "sol.planned").exists():
+            if (lb and all(k.with_suffix(".done").exists() for k in lb) and not (B / "sol.planned").exists()
+                    and not ARGS.no_audit):
                 keys = audit_keys(SPOT / o)
                 for n in range(0, len(keys), 15):
                     (B / f"sol_{n // 15:03d}.keys").write_text("\n".join(keys[n:n + 15]))
@@ -222,8 +246,7 @@ def main():
         # Reap finished sessions.
         for d, (p, f, t0) in list(running.items()):
             if p.poll() is not None or time.time() - t0 > 3600:
-                if p.poll() is None:
-                    p.kill()
+                kill_tree(p)
                 f.close()
                 Path(d).write_text(f"exit {p.returncode} after {(time.time() - t0) / 60:.1f} min")
                 del running[d]
@@ -233,23 +256,31 @@ def main():
             log(f"spend ${cost:.2f} {json.dumps({k: round(v, 2) for k, v in by.items()})}")
             last_cost = cost
         over = cost >= ARGS.budget
+        if over and running:
+            # Hard cap: a session in flight would overshoot the budget.
+            for d, (p, f, t0) in list(running.items()):
+                kill_tree(p)
+                f.close()
+                Path(d).write_text(f"killed at budget ${cost:.2f}")
+                del running[d]
+            log(f"BUDGET ${ARGS.budget:.2f} reached (${cost:.2f}); killed running sessions")
         while todo and len(running) < ARGS.sessions and not over:
             kind, o, k = todo.pop(0)
             W = SPOT / o
             keys = [x for x in k.read_text().split() if x]
             if kind == "luna":
-                p = launch("gpt-6-luna", luna_prompt(W, keys), W / "batches" / "out" / k.stem)
+                p = launch(ARGS.fixer, luna_prompt(W, keys, ARGS.fixer.split("-")[-1]), W / "batches" / "out" / k.stem)
             else:
                 p = launch("gpt-6-sol", sol_prompt(W, keys), W / "batches" / "out" / k.stem)
             running[str(k.with_suffix(".done"))] = p
             log(f"started {kind} {o[-11:]} {k.stem} ({len(keys)} keys)")
-        all_ready = ndone == ntotal and len(ready) == ntotal
+        all_ready = (ndone == ntotal and len(ready) == ntotal) or bool(ARGS.only and ready)
         if all_ready and not todo and not running:
             break
         if over and not running:
             log(f"BUDGET reached (${cost:.2f}); stopping")
             break
-        time.sleep(30)
+        time.sleep(30 if not ARGS.only else 10)
     cost, by = spend()
     log(f"ALL SPOT FIXES DONE, spend ${cost:.2f} {by}")
 

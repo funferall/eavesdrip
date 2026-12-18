@@ -206,26 +206,81 @@ def choose(base, rec, s, p, repeat, keep_parts, transfer_parts=False):
     return [("R" + rec.BID, "", "CORE", v, f)], "ROOFER", "accepted"
 
 
-def flatten(m, parts, plan, v, f, co, o, decision):
-    """Replace a single-piece V7 parent by flat height tiers when they fit."""
-    from tiers import build as tiers
+def flatten(m, parts, plan, v, f, co, o, decision, flat=False, target=None):
+    """Replace a V7 parent by flat height tiers when they fit.
+
+    Without flat only single-piece parents and the strict tier gate are tried.
+    With flat (the planar fallback) a parent that fails it gets relaxed tiers
+    or, failing those, one prism holding the V7 volume: it never keeps V7.
+    """
+    from tiers import build as tiers, prism
 
     q = m.query(pad(plan.bounds, 1))
     q = q[q[:, 3] == 6, :3]
     test = q[sh.contains_xy(plan.buffer(-0.2), *q[:, :2].T)]
     h = surface(v, f, test)
     ok = np.isfinite(h)
-    if ok.sum() < 50:
-        return parts, "V7", decision, dict(tier_state="tiers_sparse")
-    err = abs(h[ok] - test[ok, 2])
-    base = dict(v7_mae=float(err.mean()), v7_p90=float(np.quantile(err, 0.9)))
-    try:
-        x, t, stats = tiers(plan, q, co, o, base["v7_mae"], base["v7_p90"])
-    except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
-        return parts, "V7", decision, dict(base, tier_state=str(exc))
     key, host, _, _, _ = parts[0]
-    stats.update(base, tier_state="accepted")
-    return [(key, host, "CORE", x, t)], "TIERS", decision + "+tiers", stats
+    stats = dict(tier_state="tiers_sparse")
+    if ok.sum() >= 50:
+        err = abs(h[ok] - test[ok, 2])
+        base = dict(v7_mae=float(err.mean()), v7_p90=float(np.quantile(err, 0.9)))
+        stats = dict(base)
+        for relaxed in (False, True) if flat else (False,):
+            try:
+                x, t, more = tiers(
+                    plan, q, co, o, base["v7_mae"], base["v7_p90"],
+                    relaxed=relaxed, target_m3=target,
+                )
+            except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
+                stats["tier_state"] = str(exc)
+                continue
+            new = [(key, host, "CORE", x, t)]
+            problem = unusable(new)
+            if problem:
+                stats["tier_state"] = problem
+                continue
+            stats.update(more, tier_state="relaxed" if relaxed else "accepted")
+            return new, "TIERS", decision + "+tiers", stats
+    if not flat:
+        return parts, "V7", decision, stats
+    try:
+        x, t, more = prism(plan, co, o, target)
+    except (ValueError, RuntimeError, sh.errors.GEOSException) as exc:
+        stats["tier_state"] = str(exc)
+        return parts, "V7", decision, stats
+    new = [(key, host, "CORE", x, t)]
+    problem = unusable(new)
+    if problem:
+        stats["tier_state"] = "prism_" + problem
+        return parts, "V7", decision, stats
+    # A box over a pitched roof Roofer could not model costs ~1.5 m of roof
+    # error: keep the smoothed mesh there instead (accuracy over looks).
+    if "v7_mae" in stats:
+        h = surface(x, t, test)
+        ok = np.isfinite(h)
+        mae = float(abs(h[ok] - test[ok, 2]).mean()) if ok.any() else np.inf
+        stats["prism_mae"] = mae
+        if mae > stats["v7_mae"] + PRISM_COST:
+            stats["tier_state"] = "prism_fit"
+            return parts, "V7", decision, stats
+    stats.update(more)
+    return new, "PRISM", decision + "+prism", stats
+
+
+# --flat: a prism may cost at most this much roof error (m) over the V7 mesh.
+PRISM_COST = 0.50
+
+
+def unusable(parts):
+    """Why a rebuilt parent fails the checks _feature applies after assembly, or None."""
+    try:
+        v, f, _, _ = assemble(parts)
+        floor(v, f)
+        grade(v, f)
+    except (ValueError, RuntimeError, np.linalg.LinAlgError, sh.errors.GEOSException) as exc:
+        return "assembled_" + str(exc).replace(" ", "_")[:40]
+    return None
 
 
 def columns(w, items):
@@ -265,7 +320,7 @@ def _open(cache, bounds, folder):
 
 def _feature(job, context=None):
     m, raster = _context if context is None else context
-    rec, shape, line, plan, qa, score, keep_parts, h_id, v_id = job
+    rec, shape, line, plan, qa, score, keep_parts, h_id, v_id, flat = job
     base = json.loads(line)
     uid = rec.BID
     if rec.GROUP_KEY != base["GROUP_KEY"] or abs(base["TOTAL_M3"] - rec.V7_M3) > 1e-5:
@@ -285,11 +340,25 @@ def _feature(job, context=None):
     p, _ = floor(v, f)
     co, o = grade(v, f)
     tier_info = {}
-    if source == "V7" and qa.get("policy") == "regular" and len(parts) == 1:
+    if flat and source == "V7" and decision == "retain_parts" and shape is not None:
+        # Roofer's shell fitted but could not be split into the V7 parts:
+        # a planar parent in one piece beats keeping the smoothed parts.
+        try:
+            single, kind, _ = choose(base, rec, shape, plan, qa.get("repeat_check"), False)
+            if kind != "ROOFER":
+                raise ValueError(kind)
+            x, t, dd, vol = assemble(single)
+            parts, source, decision = single, "ROOFER", "single_part"
+            v, f, digest, prior = x, t, dd, vol
+            p, _ = floor(v, f)
+            co, o = grade(v, f)
+        except (ValueError, np.linalg.LinAlgError, sh.errors.GEOSException):
+            pass
+    if source == "V7" and qa.get("policy") == "regular" and (len(parts) == 1 or flat):
         parts, source, decision, tier_info = flatten(
-            m, parts, plan, v, f, co, o, decision
+            m, parts, plan, v, f, co, o, decision, flat, rec.V7_M3
         )
-        if source == "TIERS":
+        if source in ("TIERS", "PRISM"):
             v, f, digest, prior = assemble(parts)
             p, _ = floor(v, f)
     info = terrain_delta(m, p, co, o, prior, raster)
@@ -357,7 +426,7 @@ def _feature(job, context=None):
         rec.GROUP_KEY,
         digest,
         source,
-        {"ROOFER": "HYBRID", "TIERS": "TIERS"}.get(source, base["METHOD"]),
+        {"ROOFER": "HYBRID", "TIERS": "TIERS", "PRISM": "PRISM"}.get(source, base["METHOD"]),
         "REVIEW",
         info["reason"],
         decision,
@@ -413,6 +482,7 @@ def run(
     keep_parts=True,
     workers=1,
     grids_out=None,
+    flat=False,
 ):
     grid(bounds)
     m, crs = survey(cache, bounds)
@@ -472,7 +542,7 @@ def run(
                 shape = reader.shape(record.oid) if record.SOURCE != "V7" else None
                 yield SimpleNamespace(**record.as_dict()), shape, old.pop(uid), plans[
                     uid
-                ], qa[uid], metrics[uid], keep_parts, h_id, v_id
+                ], qa[uid], metrics[uid], keep_parts, h_id, v_id, flat
 
         for row, v, f, p, attrs, part_rows in _compute(
             cache, bounds, out, m, raster, jobs(), workers
@@ -525,5 +595,10 @@ if __name__ == "__main__":
         "--grids-out",
         type=Path,
         help="Produce the five terrain layers using the same observation pass",
+    )
+    p.add_argument(
+        "--flat",
+        action="store_true",
+        help="Planar fallback: replace every remaining V7 parent by tiers or a prism",
     )
     run(**vars(p.parse_args()))

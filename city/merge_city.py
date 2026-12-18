@@ -25,7 +25,15 @@ ogr.UseExceptions()
 
 
 def main():
-    out = CITY / "final"
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", type=Path, default=CITY, help="trial root holding spotfix/ (default runs/city)")
+    ap.add_argument("--owners", type=Path, help="folder of owner folders (default ROOT/owners)")
+    ap.add_argument("--only", nargs="+", help="just these owners (suffix match)")
+    a = ap.parse_args()
+    root = a.root.resolve()
+    owners = (a.owners or root / "owners").resolve()
+    out = root / "final"
     out.mkdir(exist_ok=True)
     gp = out / "cambridge_buildings.gpkg"
     if gp.exists():
@@ -42,11 +50,11 @@ def main():
         lyr.CreateField(ogr.FieldDefn(n, t))
     stats = dict(owners=0, buildings=0, replaced=0, split_pieces=0, added=0, rejected=0)
     ds.StartTransaction()
-    for O in sorted((CITY / "owners").iterdir()):
-        if not (O / "DONE").exists():
+    for O in sorted(owners.iterdir()):
+        if not (O / "DONE").exists() or (a.only and not any(O.name.endswith(x) for x in a.only)):
             continue
         stats["owners"] += 1
-        W = CITY / "spotfix" / O.name
+        W = root / "spotfix" / O.name
         led = {}
         if (W / "ledger.csv").exists():
             for r in csv.DictReader((W / "ledger.csv").open(encoding="utf-8")):
