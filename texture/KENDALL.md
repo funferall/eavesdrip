@@ -69,6 +69,20 @@ An additional read-back followed the I3S node hierarchy across two node pages, d
 
 ArcGIS Pro desktop was unavailable in the Linux environment. File validation does not establish how a specific release of Pro will display the data. For a desktop review, load the SLPK in a global scene. Separately inspect the GDB Buildings layer with absolute heights in NAVD88 and join the color CSV by PARENT_ID. A scene layer feature represents a cell. A multipatch represents an individual parent.
 
+## Visual checks
+
+The first full-scene test at a 5-pixel screen-space error lost its WebGL context on the software renderer. The viewer now starts farther back, uses 16 pixels and disables multisampling. A second pass in Chromium with SwiftShader and CesiumJS 1.148.1 completed all three views at 1600 × 1000. The checks used the shipped viewer and locally served the same CesiumJS release. Each capture waited for the tileset to report that loading was complete.
+
+| View | Source | Selected building triangles | Failed requests |
+|---|---|---:|---:|
+| Whole tile | 3D Tiles | 105,142 | 0 |
+| Towers | 3D Tiles | 193,244 | 0 |
+| Residential | 3D Tiles | 116,273 | 0 |
+| Towers | I3S, default lighting | 257,721 | 0 |
+| Towers | I3S, daylight | 230,037 | 0 |
+
+The I3S check served node pages, geometries and JPEGs directly from the SLPK through a local SceneServer-compatible route. CesiumJS rendered that layer with the same camera and the separate preview ground. The 3D Tiles geometry was hidden for the I3S capture. Ground is excluded from the counts. The tower view showed similar building placement and window strips, with darker shading on I3S under the default lighting. A second capture used a June midday sun. Simplified roofs appear at a distance and the chosen LOD can vary with the renderer’s cache budget. On the residential blocks, changes between dates and roof displacement leave ghosts in the ground image. Use **Hide ground** to isolate the buildings.
+
 ## Replay the Cambridge run
 
 Use an empty working folder. Set `E` to the absolute repository directory and `ROOFER` to the Roofer 1.0.0 CLI installed with its share directory. Install the [texture dependencies](README.md). The following Bash commands fetch the public data. The local LAZ is named kendall for the cache key.
