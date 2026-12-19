@@ -160,6 +160,20 @@ class Contact(unittest.TestCase):
         self.assertIs(m, self.tri)
         self.assertEqual(r["reason"], "missing DEM support")
 
+    def test_leaning_walls_stay_walls(self):
+        # Spot-fix pieces are written at 0.1 mm: a wall whose top sits 1e-4 m
+        # outside its foot faces slightly down and must not count as floor 9 m up.
+        t = self.tri.copy()
+        top = t[:, :, 2] > 11.99
+        t[top, :2] += 1e-4 * np.sign(t[top, :2] - [5.75, 5.75])
+        m, r = fit(t, self.dem)
+        self.assertEqual(r["status"], "fitted", r)
+        # A real underside high up is still not a single grade plane.
+        roof, _ = prism(shapely.box(4, 4, 6, 6), 8.0, 9.0)
+        ceiling = roof[:, ::-1] * [1, 1, 0] + [0, 0, 8.0]
+        _, r = fit(np.concatenate([self.tri, ceiling]), self.dem)
+        self.assertEqual(r["reason"], "nonplanar source grade")
+
     def test_dem_vertical_required(self):
         write_dem(self.path, self.dem.z, CRS(6348))
         with self.assertRaisesRegex(ValueError, "NAVD88"):

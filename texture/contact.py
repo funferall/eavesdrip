@@ -209,6 +209,10 @@ def fit(triangles, dem, limit=1.5, *, bottom=None, walls=None):
                 (c - a)[:, :2], axis=1
             )
             base = nz < -np.maximum(span * 2e-5, 1e-9)
+            # A floor faces clearly down (more than ~6 degrees off vertical). Cut walls
+            # of split pieces, written at 0.1 mm from float32 booleans, lean 1e-5..1e-3
+            # and stay walls; otherwise the floor plane would take in their 10 m tops.
+            base &= nz < -0.1 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
             if not base.any():
                 raise ValueError("no floor")
             # Reject overhangs, multiple floor levels or shared roof vertices.
