@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>eavesdrip painted buildings</title>
+<!-- CesiumJS viewer for this folder. Serve the folder over http (python -m http.server) and open index.html.
+     No Cesium ion token is needed: the base map is OpenStreetMap and the globe is the plain ellipsoid, so the
+     buildings are lifted by the geoid height recorded in tileset.json to sit on it. -->
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+<link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+  html, body, #map { margin: 0; width: 100%; height: 100%; overflow: hidden; font-family: sans-serif; }
+  #info { position: absolute; top: 8px; left: 8px; background: rgba(20, 20, 20, .8); color: #eee;
+          padding: 6px 10px; font-size: 13px; border-radius: 4px; max-width: 320px; white-space: pre; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="info">Click a building</div>
+<script>
+const viewer = new Cesium.Viewer("map", {
+  baseLayer: new Cesium.ImageryLayer(new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" })),
+  terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+  baseLayerPicker: false, geocoder: false, timeline: false, animation: false, sceneModePicker: false,
+});
+viewer.scene.globe.depthTestAgainstTerrain = true;
+(async () => {
+  const tileset = await Cesium.Cesium3DTileset.fromUrl("tileset.json");
+  viewer.scene.primitives.add(tileset);
+  const n = (tileset.asset.extras || {}).geoid_n || 0;      // NAVD88 heights + N = ellipsoid heights
+  const c = Cesium.Cartographic.fromCartesian(tileset.boundingSphere.center);
+  const a = Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, 0);
+  const b = Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, -n);
+  tileset.modelMatrix = Cesium.Matrix4.fromTranslation(Cesium.Cartesian3.subtract(b, a, new Cesium.Cartesian3()));
+  viewer.camera.flyToBoundingSphere(tileset.boundingSphere, {
+    offset: new Cesium.HeadingPitchRange(0.4, -0.5, tileset.boundingSphere.radius * 1.4), duration: 0 });
+})();
+const info = document.getElementById("info");
+new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas).setInputAction((e) => {
+  const f = viewer.scene.pick(e.position);
+  if (!(f instanceof Cesium.Cesium3DTileFeature)) { info.textContent = "Click a building"; return; }
+  info.textContent = f.getPropertyIds().map((k) => `${k}: ${f.getProperty(k)}`).join("\n");
+}, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+</script>
+</body>
+</html>

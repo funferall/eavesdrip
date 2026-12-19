@@ -8,6 +8,8 @@
 
 [Fast hybrid processing and benchmark](PERFORMANCE.md)
 
+[Colored buildings, Cesium 3D Tiles, SLPK and MultiPatch exports](PAINT.md)
+
 [Hybrid roofs, terrain grids and GIS validation](TERRAIN.md)
 
 [Roofer 1.0 comparison and optional hybrid trial](ROOFER.md)
