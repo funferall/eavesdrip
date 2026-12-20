@@ -49,16 +49,12 @@ async function showSurvey(){
  const reset=()=>look(tiles.boundingSphere.center,0,-57,tiles.boundingSphere.radius*2.48);
  document.querySelector('#home').onclick=reset;
  reset();
- if(meta.ground){
+ const tiled=meta.ground&&await fetch('ground.json',{method:'HEAD'}).then(r=>r.ok,()=>false);
+ if(tiled){
     // ground.json: the DEM-shaped ground as a quadtree of small pieces, so the streamed MassGIS ortho
-    // drapes at full resolution near the camera; ground.glb alone (older runs) keeps its coarse texture.
-    const tiled=await fetch('ground.json',{method:'HEAD'}).then(r=>r.ok,()=>false);
-    const ground=tiled
-      ? await C.Cesium3DTileset.fromUrl('ground.json',{maximumScreenSpaceError:16})
-      : await C.Model.fromGltfAsync({url:'ground.glb',modelMatrix:tiles.root.transform,
-      // Match the tileset's glTF axes: Model defaults to Z-forward and would turn the ground 90 degrees.
-      upAxis:C.Axis.Y,forwardAxis:C.Axis.X});
-    if(tiled) ground.imageryLayers.addImageryProvider(massgis(C));
+    // drapes at full resolution near the camera (Cesium drapes one imagery level per piece).
+    const ground=await C.Cesium3DTileset.fromUrl('ground.json',{maximumScreenSpaceError:16});
+    ground.imageryLayers.addImageryProvider(massgis(C));
     scene.primitives.add(ground);
     const control=document.querySelector('#terrain');
     control.hidden=false;

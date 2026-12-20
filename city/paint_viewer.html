@@ -14,7 +14,7 @@ button:hover{background:#d9efec}
 #status{font-size:12px;margin-top:6px}
 </style>
 <div id="scene"></div>
-<aside><strong>Cambridge</strong><button id="home">Whole city</button> <button id="terrain">Hide ground</button> <button id="imagery" hidden>Local imagery</button>
+<aside><strong>Cambridge</strong><button id="home">Whole city</button> <button id="terrain">Hide ground</button>
 <div id="status" role="status">Loading tiles…</div></aside>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js"></script>
 <script>
@@ -44,19 +44,12 @@ async function showCity(){
       const t=await C.Cesium3DTileset.fromUrl(o.path+'/tileset.json',{maximumScreenSpaceError:16});
       scene.primitives.add(t); sets.push(t);
       buildings+=o.buildings; measured+=o.measured;
-      if(o.ground){
+      if(o.ground_tileset){
         // ground.json: the DEM-shaped ground as a quadtree of small pieces, each draped with the streamed
-        // MassGIS ortho at the level its size allows (Cesium drapes one level per piece). ground.glb is
-        // the same ground in one piece with the local ~0.4 m texture, loaded when the service is off.
-        const g={local:null,load:()=>C.Model.fromGltfAsync({url:o.path+'/ground.glb',modelMatrix:t.root.transform,
-          // Match the tileset's glTF axes: Model defaults to Z-forward and would turn the ground 90 degrees.
-          upAxis:C.Axis.Y,forwardAxis:C.Axis.X})};
-        if(o.ground_tileset){
-          g.streamed=await C.Cesium3DTileset.fromUrl(o.path+'/ground.json',{maximumScreenSpaceError:16});
-          g.streamed.imageryLayers.addImageryProvider(provider);
-          scene.primitives.add(g.streamed);
-        } else scene.primitives.add(g.local=await g.load());
-        grounds.push(g);
+        // MassGIS ortho at the level its size allows (Cesium drapes one level per piece).
+        const g=await C.Cesium3DTileset.fromUrl(o.path+'/ground.json',{maximumScreenSpaceError:16});
+        g.imageryLayers.addImageryProvider(provider);
+        scene.primitives.add(g); grounds.push(g);
       }
     }catch(e){failed++;console.error(o.tile,e)}
  }));
@@ -72,20 +65,8 @@ async function showCity(){
  };
  document.querySelector('#home').onclick=reset;
  const control=document.querySelector('#terrain');
- const imagery=document.querySelector('#imagery');
- let showGround=true, useLocal=false;
- const apply=async()=>{
-    if(useLocal) await Promise.all(grounds.filter(g=>!g.local).map(async g=>scene.primitives.add(g.local=await g.load())));
-    for(const g of grounds){
-      if(g.streamed) g.streamed.show=showGround&&!useLocal;
-      if(g.local) g.local.show=showGround&&(useLocal||!g.streamed);
-    }
-    scene.requestRender();
- };
  control.hidden=!grounds.length;
- control.onclick=()=>{showGround=!showGround;control.textContent=showGround?'Hide ground':'Show ground';apply()};
- imagery.hidden=!grounds.some(g=>g.streamed);
- imagery.onclick=()=>{useLocal=!useLocal;imagery.textContent=useLocal?'MassGIS 2025 imagery':'Local imagery';apply()};
+ control.onclick=()=>{const v=!grounds[0].show;grounds.forEach(g=>g.show=v);control.textContent=v?'Hide ground':'Show ground';scene.requestRender()};
  reset();
  window.city={viewer,sets,grounds,look};
 }

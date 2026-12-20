@@ -204,6 +204,11 @@ class Contact(unittest.TestCase):
             self.assertEqual(summary["fitted"], 2)
             self.assertEqual(summary["after_max_m"], 0)
         self.assertTrue((out / "ground.glb").is_file())
+        # Geometry only: imagery is streamed onto it by the viewers, never baked from local orthos.
+        glb = (out / "ground.glb").read_bytes()
+        gltf = json.loads(glb[20 : 20 + int.from_bytes(glb[12:16], "little")])
+        self.assertFalse(gltf.get("images"))
+        self.assertNotIn("TEXCOORD_0", gltf["meshes"][0]["primitives"][0]["attributes"])
         # ground.json: the ground as a quadtree in the buildings' frame, cut small for draped imagery.
         gdoc = json.loads((out / "ground.json").read_text())
         # A zero top-level error makes Cesium skip the tileset: no ground at all.

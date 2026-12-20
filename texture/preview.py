@@ -1,10 +1,10 @@
-"""Optional ortho-draped DEM for local Cesium inspection, separate from building data."""
+"""Optional DEM ground mesh for Cesium inspection, separate from building data.
 
-import io
+It carries no texture: the viewers drape the MassGIS 2025 ortho service on it, after
+ground_tiles.mjs cuts it into a quadtree (one imagery level is draped per primitive)."""
 
 import numpy as np
 import rasterio
-from PIL import Image
 from pyproj import CRS
 from scipy.ndimage import distance_transform_edt
 
@@ -71,17 +71,8 @@ def ground(scene, dem, path, crs):
         )
         z = z[tuple(nearest)]
     xyz = np.c_[xy, z[row, col]]
-    col, row = scene.to_px(xyz[:, :2])
-    _, h, w = scene.O8.shape
-    uv = np.c_[(col + 0.5) / w, (row + 0.5) / h]
-    if uv.min() < -1e-5 or uv.max() > 1 + 1e-5:
-        raise ValueError("Ortho must cover DEM for preview")
     p = scene.frame.enu(xyz)[:, [0, 2, 1]] * [1, 1, -1]
-    image = Image.fromarray(np.moveaxis(scene.O8, 0, -1))
-    image.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    image.save(buf, "JPEG", quality=88)
     g = GLB()
-    g.mesh([dict(pos=p, uv=uv, idx=idx, mat=g.material(g.image(buf.getvalue())))])
+    g.mesh([dict(pos=p, idx=idx, mat=g.material(color=(0.62, 0.62, 0.6, 1)))])
     g.write(path)
 
