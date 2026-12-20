@@ -242,10 +242,9 @@ def main(argv=None):
         counts = save_report(out, contacts, a.max_shift)
         print("Foundation fit", counts, flush=True)
     if a.ground:
-        from .preview import ground, ground_tileset
+        from .preview import ground
 
         ground(scene, dem, out / "ground.glb", crs)
-        ground_tileset(out)
     shutil.copyfile(Path(__file__).with_name("viewer.html"), out / "viewer.html")
     del scene, years, features
     mark("tiles")
@@ -265,6 +264,10 @@ def main(argv=None):
             check=True,
         )
         mark("pack_and_validate")
+    if a.ground:
+        # ground.json + ground/: the ground cut small enough for viewers to drape streamed imagery sharply.
+        subprocess.run(["node", Path(__file__).with_name("ground_tiles.mjs"), out], check=True)
+        mark("ground_tiles")
     summary = dict(
         buildings=len(records),
         measured=sum("ortho" in r["sources"]["wall"] for r in records.values()),

@@ -263,10 +263,8 @@ def viewer(P):
         r = d / "delivery" / "run.json"
         if (d / "DONE").exists() and r.exists():
             run = json.loads(r.read_text())
-            if run["ground"]:  # cheap; also refreshes deliveries painted before ground.json
-                sys.path.insert(0, str(E))
-                from texture.preview import ground_tileset
-                ground_tileset(d / "delivery")
+            if run["ground"] and not (d / "delivery" / "ground").is_dir():  # painted before ground tiles
+                subprocess.run(["node", E / "texture" / "ground_tiles.mjs", d / "delivery"], check=True)
             done.append(dict(tile=d.name[-11:], path=f"{d.name}/delivery", buildings=run["buildings"],
                              measured=run["measured"], ground=run["ground"],
                              ground_tileset=(d / "delivery" / "ground.json").exists(), contact=run.get("contact")))

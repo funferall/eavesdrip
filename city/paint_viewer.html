@@ -22,10 +22,11 @@ button:hover{background:#d9efec}
 // so loading them side by side puts them where they belong. Written by city/paint_city.py.
 // MassGIS spring 2025 orthos, streamed from ArcGIS Online (Web Mercator, cached to level 20, ~0.11 m
 // here). Their NAD83 -> WGS84 shift is applied by Esri: tiles land within ~0.3 m of the ITRF2014
-// buildings. Level 20 is set by hand: the service lists 24 levels but has tiles only to 20.
+// buildings. The service lists 24 levels but has tiles only to 20. Draping on a tileset clamps to
+// maximumLevel-1 (ImageryCoverage._clampImageryLevel), so 21 here is what lets it reach level 20.
 const MASSGIS_2025='https://tiles.arcgis.com/tiles/hGdibHYSPO59RG1h/arcgis/rest/services/Massachusetts_Aerial_Imagery_2025/MapServer/tile/{z}/{y}/{x}';
 const massgis=C=>new C.UrlTemplateImageryProvider({url:MASSGIS_2025,tilingScheme:new C.WebMercatorTilingScheme(),
-    maximumLevel:20,credit:'Imagery: MassGIS 2025'});
+    maximumLevel:21,credit:'Imagery: MassGIS 2025'});
 async function showCity(){
  const C=Cesium, status=document.querySelector('#status');
  const viewer=new C.Viewer('scene',{globe:false,skyBox:false,skyAtmosphere:false,
@@ -36,7 +37,7 @@ async function showCity(){
  scene.backgroundColor=C.Color.fromCssColorString('#d9e3e5');
  scene.fog.enabled=false;
  const index=await (await fetch('index.json')).json();
- const sets=[], grounds=[], layers=[], provider=massgis(C);
+ const sets=[], grounds=[], provider=massgis(C);
  let buildings=0, measured=0, failed=0;
  await Promise.all(index.map(async o=>{
     try{
@@ -44,15 +45,18 @@ async function showCity(){
       scene.primitives.add(t); sets.push(t);
       buildings+=o.buildings; measured+=o.measured;
       if(o.ground){
-        // ground.json carries the DEM-shaped ground as a tileset, so the streamed MassGIS ortho can be
-        // draped on it; its own ~0.4 m texture shows where the service has nothing or is turned off.
-        const g=o.ground_tileset
-          ? await C.Cesium3DTileset.fromUrl(o.path+'/ground.json')
-          : await C.Model.fromGltfAsync({url:o.path+'/ground.glb',modelMatrix:t.root.transform,
+        // ground.json: the DEM-shaped ground as a quadtree of small pieces, each draped with the streamed
+        // MassGIS ortho at the level its size allows (Cesium drapes one level per piece). ground.glb is
+        // the same ground in one piece with the local ~0.4 m texture, loaded when the service is off.
+        const g={local:null,load:()=>C.Model.fromGltfAsync({url:o.path+'/ground.glb',modelMatrix:t.root.transform,
           // Match the tileset's glTF axes: Model defaults to Z-forward and would turn the ground 90 degrees.
-          upAxis:C.Axis.Y,forwardAxis:C.Axis.X});
-        if(o.ground_tileset) layers.push(g.imageryLayers.addImageryProvider(provider));
-        scene.primitives.add(g); grounds.push(g);
+          upAxis:C.Axis.Y,forwardAxis:C.Axis.X})};
+        if(o.ground_tileset){
+          g.streamed=await C.Cesium3DTileset.fromUrl(o.path+'/ground.json',{maximumScreenSpaceError:16});
+          g.streamed.imageryLayers.addImageryProvider(provider);
+          scene.primitives.add(g.streamed);
+        } else scene.primitives.add(g.local=await g.load());
+        grounds.push(g);
       }
     }catch(e){failed++;console.error(o.tile,e)}
  }));
@@ -68,12 +72,20 @@ async function showCity(){
  };
  document.querySelector('#home').onclick=reset;
  const control=document.querySelector('#terrain');
- control.hidden=!grounds.length;
- control.onclick=()=>{const v=!grounds[0].show;grounds.forEach(g=>g.show=v);control.textContent=v?'Hide ground':'Show ground';scene.requestRender()};
  const imagery=document.querySelector('#imagery');
- imagery.hidden=!layers.length;
- imagery.onclick=()=>{const v=!layers[0].show;layers.forEach(l=>l.show=v);
-    imagery.textContent=v?'Local imagery':'MassGIS 2025 imagery';scene.requestRender()};
+ let showGround=true, useLocal=false;
+ const apply=async()=>{
+    if(useLocal) await Promise.all(grounds.filter(g=>!g.local).map(async g=>scene.primitives.add(g.local=await g.load())));
+    for(const g of grounds){
+      if(g.streamed) g.streamed.show=showGround&&!useLocal;
+      if(g.local) g.local.show=showGround&&(useLocal||!g.streamed);
+    }
+    scene.requestRender();
+ };
+ control.hidden=!grounds.length;
+ control.onclick=()=>{showGround=!showGround;control.textContent=showGround?'Hide ground':'Show ground';apply()};
+ imagery.hidden=!grounds.some(g=>g.streamed);
+ imagery.onclick=()=>{useLocal=!useLocal;imagery.textContent=useLocal?'MassGIS 2025 imagery':'Local imagery';apply()};
  reset();
  window.city={viewer,sets,grounds,look};
 }

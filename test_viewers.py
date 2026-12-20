@@ -23,11 +23,12 @@ class GroundAxes(unittest.TestCase):
                 self.assertIn("upAxis:C.Axis.Y", options.replace(" ", ""), path)
 
     def test_ground_drapes_massgis_2025(self):
-        # The service lists levels to 23 but is cached only to 20; deeper requests are 404s.
+        # The service lists levels to 23 but is cached only to 20. Draping clamps to maximumLevel-1,
+        # so 21 reaches level 20 and never asks for a missing one.
         for path in VIEWERS:
             text = path.read_text(encoding="utf-8")
             self.assertIn("Massachusetts_Aerial_Imagery_2025/MapServer/tile/{z}/{y}/{x}", text, path)
-            self.assertIn("maximumLevel:20", text.replace(" ", ""), path)
+            self.assertIn("maximumLevel:21", text.replace(" ", ""), path)
             self.assertIn("ground.json", text, path)
             self.assertIn("imageryLayers.addImageryProvider", text, path)
 
