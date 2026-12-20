@@ -1,6 +1,7 @@
 """Optional ortho-draped DEM for local Cesium inspection, separate from building data."""
 
 import io
+import json
 
 import numpy as np
 import rasterio
@@ -84,3 +85,21 @@ def ground(scene, dem, path, crs):
     g = GLB()
     g.mesh([dict(pos=p, uv=uv, idx=idx, mat=g.material(g.image(buf.getvalue())))])
     g.write(path)
+
+
+def ground_tileset(out, pad=20.0):
+    """ground.json: ground.glb as a one-tile 3D Tiles tileset in the buildings' frame.
+
+    A tileset (unlike a lone glTF Model) can take Cesium imagery layers, so a viewer can
+    drape a streamed ortho service (MassGIS 2025, ~15 cm) on the DEM-shaped ground instead
+    of the coarse local texture. The box is the buildings' box widened to the DEM margin."""
+    root = json.loads((out / "tileset.json").read_text())["root"]
+    c = root["boundingVolume"]["box"]
+    box = [*c[:3], c[3] + pad, 0, 0, 0, c[7] + pad, 0, 0, 0, c[11] + pad]
+    doc = dict(
+        asset=dict(version="1.1"),
+        geometricError=0,
+        root=dict(transform=root["transform"], boundingVolume=dict(box=box),
+                  geometricError=0, refine="ADD", content=dict(uri="ground.glb")),
+    )
+    (out / "ground.json").write_text(json.dumps(doc, indent=1))

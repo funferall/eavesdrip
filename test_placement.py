@@ -204,6 +204,14 @@ class Contact(unittest.TestCase):
             self.assertEqual(summary["fitted"], 2)
             self.assertEqual(summary["after_max_m"], 0)
         self.assertTrue((out / "ground.glb").is_file())
+        # ground.json: the same ground as a tileset in the buildings' frame, ready for draped imagery.
+        tiles = json.loads((out / "ground.json").read_text())["root"]
+        build = json.loads((out / "tileset.json").read_text())["root"]
+        self.assertEqual(tiles["transform"], build["transform"])
+        self.assertEqual(tiles["content"]["uri"], "ground.glb")
+        box, inner = np.array(tiles["boundingVolume"]["box"]), np.array(build["boundingVolume"]["box"])
+        np.testing.assert_allclose(box[:3], inner[:3])
+        self.assertTrue((box[[3, 7, 11]] > inner[[3, 7, 11]]).all())
         self.assertEqual(verify(self.root, out)["solid_fitted"], 2)
         doc["buildings"]["first"]["solid"]["after_max_m"] = 0.04
         (out / "contact.json").write_text(json.dumps(doc))

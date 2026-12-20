@@ -263,8 +263,13 @@ def viewer(P):
         r = d / "delivery" / "run.json"
         if (d / "DONE").exists() and r.exists():
             run = json.loads(r.read_text())
+            if run["ground"] and not (d / "delivery" / "ground.json").exists():
+                sys.path.insert(0, str(E))  # deliveries painted before ground.json
+                from texture.preview import ground_tileset
+                ground_tileset(d / "delivery")
             done.append(dict(tile=d.name[-11:], path=f"{d.name}/delivery", buildings=run["buildings"],
-                             measured=run["measured"], ground=run["ground"], contact=run.get("contact")))
+                             measured=run["measured"], ground=run["ground"],
+                             ground_tileset=(d / "delivery" / "ground.json").exists(), contact=run.get("contact")))
     (P / "index.json").write_text(json.dumps(done, indent=1))
     shutil.copyfile(E / "city" / "paint_viewer.html", P / "viewer.html")
     return done

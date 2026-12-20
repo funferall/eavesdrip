@@ -22,6 +22,15 @@ class GroundAxes(unittest.TestCase):
                 self.assertIn("forwardAxis:C.Axis.X", options.replace(" ", ""), path)
                 self.assertIn("upAxis:C.Axis.Y", options.replace(" ", ""), path)
 
+    def test_ground_drapes_massgis_2025(self):
+        # The service lists levels to 23 but is cached only to 20; deeper requests are 404s.
+        for path in VIEWERS:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Massachusetts_Aerial_Imagery_2025/MapServer/tile/{z}/{y}/{x}", text, path)
+            self.assertIn("maximumLevel:20", text.replace(" ", ""), path)
+            self.assertIn("ground.json", text, path)
+            self.assertIn("imageryLayers.addImageryProvider", text, path)
+
 
 if __name__ == "__main__":
     unittest.main()

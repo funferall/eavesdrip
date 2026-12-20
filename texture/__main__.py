@@ -242,9 +242,10 @@ def main(argv=None):
         counts = save_report(out, contacts, a.max_shift)
         print("Foundation fit", counts, flush=True)
     if a.ground:
-        from .preview import ground
+        from .preview import ground, ground_tileset
 
         ground(scene, dem, out / "ground.glb", crs)
+        ground_tileset(out)
     shutil.copyfile(Path(__file__).with_name("viewer.html"), out / "viewer.html")
     del scene, years, features
     mark("tiles")
