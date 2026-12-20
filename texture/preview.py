@@ -98,7 +98,9 @@ def ground_tileset(out, pad=20.0):
     box = [*c[:3], c[3] + pad, 0, 0, 0, c[7] + pad, 0, 0, 0, c[11] + pad]
     doc = dict(
         asset=dict(version="1.1"),
-        geometricError=0,
+        # Cesium skips a whole tileset whose top-level error projects under its
+        # threshold; 0 here would never draw the ground. The root itself is a leaf.
+        geometricError=1000,
         root=dict(transform=root["transform"], boundingVolume=dict(box=box),
                   geometricError=0, refine="ADD", content=dict(uri="ground.glb")),
     )

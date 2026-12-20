@@ -263,8 +263,8 @@ def viewer(P):
         r = d / "delivery" / "run.json"
         if (d / "DONE").exists() and r.exists():
             run = json.loads(r.read_text())
-            if run["ground"] and not (d / "delivery" / "ground.json").exists():
-                sys.path.insert(0, str(E))  # deliveries painted before ground.json
+            if run["ground"]:  # cheap; also refreshes deliveries painted before ground.json
+                sys.path.insert(0, str(E))
                 from texture.preview import ground_tileset
                 ground_tileset(d / "delivery")
             done.append(dict(tile=d.name[-11:], path=f"{d.name}/delivery", buildings=run["buildings"],

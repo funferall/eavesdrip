@@ -205,7 +205,10 @@ class Contact(unittest.TestCase):
             self.assertEqual(summary["after_max_m"], 0)
         self.assertTrue((out / "ground.glb").is_file())
         # ground.json: the same ground as a tileset in the buildings' frame, ready for draped imagery.
-        tiles = json.loads((out / "ground.json").read_text())["root"]
+        gdoc = json.loads((out / "ground.json").read_text())
+        # A zero top-level error makes Cesium skip the tileset: no ground at all.
+        self.assertGreater(gdoc["geometricError"], 0)
+        tiles = gdoc["root"]
         build = json.loads((out / "tileset.json").read_text())["root"]
         self.assertEqual(tiles["transform"], build["transform"])
         self.assertEqual(tiles["content"]["uri"], "ground.glb")
