@@ -43,7 +43,9 @@ async function showSurvey(){
  document.querySelector('#home').onclick=reset;
  reset();
  if(meta.ground){
-    const ground=await C.Model.fromGltfAsync({url:'ground.glb',modelMatrix:tiles.root.transform});
+    const ground=await C.Model.fromGltfAsync({url:'ground.glb',modelMatrix:tiles.root.transform,
+      // Match the tileset's glTF axes: Model defaults to Z-forward and would turn the ground 90 degrees.
+      upAxis:C.Axis.Y,forwardAxis:C.Axis.X});
     scene.primitives.add(ground);
     const control=document.querySelector('#terrain');
     control.hidden=false;

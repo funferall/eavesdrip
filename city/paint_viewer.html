@@ -38,7 +38,9 @@ async function showCity(){
       scene.primitives.add(t); sets.push(t);
       buildings+=o.buildings; measured+=o.measured;
       if(o.ground){
-        const g=await C.Model.fromGltfAsync({url:o.path+'/ground.glb',modelMatrix:t.root.transform});
+        const g=await C.Model.fromGltfAsync({url:o.path+'/ground.glb',modelMatrix:t.root.transform,
+          // Match the tileset's glTF axes: Model defaults to Z-forward and would turn the ground 90 degrees.
+          upAxis:C.Axis.Y,forwardAxis:C.Axis.X});
         scene.primitives.add(g); grounds.push(g);
       }
     }catch(e){failed++;console.error(o.tile,e)}
