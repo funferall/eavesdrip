@@ -5,7 +5,7 @@ usage: python triage.py WORKSPACE [--limit 40]
 Writes WORKSPACE/scores.csv (every building), WORKSPACE/candidates.csv (flagged
 buildings and missed roofprints, worst first) and prints the top of the list.
 Error = model top vs LiDAR class 6 top on 0.5 m cells inside the plan.
-Column `queue`: agent = needs a look, auto = mechanical rule (auto_split.py),
+Column `queue`: rule = rebuilt and judged by rule_policy.py, auto = clean split (auto_split.py),
 none = recorded only (sloped roof needing a roof fit, outside the data, demolished...).
 Only buildings mostly inside the town (its parcels) are flagged.
 """
@@ -75,7 +75,7 @@ def main():
                     issues.append("sloped")
                     fix = "none(sloped: needs roof fit)"
                 else:
-                    fix, queue = "tiers", "agent"
+                    fix, queue = "tiers", "rule"
             if len(inside) >= 2 and len(big) >= 2:
                 issues.append("merged")
                 maj = [majority_parcel(rp["geom"]) for rp in inside]
@@ -84,7 +84,7 @@ def main():
                 if (not fix and strong and distinct == len(inside) and outside <= 0.15 * p.area and mae < 0.8):
                     fix, queue = "auto_split", "auto"
                 elif not fix:
-                    fix, queue = "split", "agent"
+                    fix, queue = "split", "rule"
             if outside > max(25.0, 0.15 * p.area) and hits:
                 issues.append("outside_roofprints")
             if p.area < 40 and not hits:
@@ -125,7 +125,7 @@ def main():
                 fix = "none(sloped: needs roof fit)"
                 why += "|sloped"
             else:
-                fix, queue = "extrude", "agent"
+                fix, queue = "extrude", "rule"
         pas = [parcels[i] for i in pa_tree.query(g, predicate="intersects")]
         addr = "; ".join(sorted({q["addr"] for q in pas if q["addr"] and q["geom"].intersection(g).area > 0.3 * g.area}))[:120]
         rows.append(dict(key="RP" + str(rp["id"]), kind="missed_roofprint", source="", plan_m2=round(g.area, 1),
@@ -149,9 +149,9 @@ def main():
         w.writerows(cand)
     b = [r for r in rows if r["kind"] == "building"]
     maes = np.array([r.get("mae_m", np.nan) for r in b], float)
-    q = {k: sum(r["queue"] == k for r in cand) for k in ("agent", "auto", "none")}
+    q = {k: sum(r["queue"] == k for r in cand) for k in ("rule", "auto", "none")}
     print(f"{len(b)} buildings ({sum(r['in_town'] >= 0.5 for r in b)} in town), median MAE {np.nanmedian(maes):.2f} m, "
-          f"{np.sum(maes > 1)} over 1 m; {len(cand)} candidates: {q['agent']} agent, {q['auto']} auto, {q['none']} none")
+          f"{np.sum(maes > 1)} over 1 m; {len(cand)} candidates: {q['rule']} rule, {q['auto']} auto, {q['none']} none")
     for r in cand[: a.limit]:
         print(f"{r['key']:<24} {r['issues']:<36} fix={r['suggested_fix']:<12} q={r['queue']:<5} mae={r.get('mae_m', '')!s:<6} "
               f"h={r.get('roof_agl_max_m', '')!s:<6} m2={r['plan_m2']:<8} rp={r['n_roofprints']} "

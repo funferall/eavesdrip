@@ -1,4 +1,4 @@
-"""Split merged buildings where the evidence is unambiguous, without an agent.
+"""Split merged buildings where the evidence is unambiguous, before the rule policy.
 
 usage: python auto_split.py WORKSPACE
 
@@ -7,7 +7,8 @@ sits mostly (>= 60%) in its own tax parcel, roofprints cover the plan, and the
 roof error is modest. Cuts at nearest-roofprint lines keeping all plan area
 (--drop-outside 0), and accepts only if every roofprint got a piece, the solids
 are manifold and volume is preserved within 0.5%. Decisions are recorded with
---by rule. Anything that fails goes back to the agent queue (agent_extra.csv).
+--by rule. Anything that fails goes to split_failed.csv, and rule_policy.py tries it again
+with its own split rule.
 """
 
 import csv, json, subprocess, sys
@@ -53,11 +54,11 @@ def main():
                         "--reason", "separate buildings on separate parcels; cut at roofprint lines, roof surfaces kept"],
                        check=True, capture_output=True)
         ok += 1
-    with (ws / "agent_extra.csv").open("w", newline="", encoding="utf-8") as f:
+    with (ws / "split_failed.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, ["key", "why"])
         w.writeheader()
         w.writerows(back)
-    print(f"auto-split {ok} of {len(cand)}; {len(back)} sent to the agent queue")
+    print(f"auto-split {ok} of {len(cand)}; {len(back)} left for rule_policy.py")
 
 
 if __name__ == "__main__":

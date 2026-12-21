@@ -2,7 +2,8 @@
 
 usage: python city/spotfix_review.py [--per 3] [--ortho runs/city/spotfix/ortho2025.vrt]
 
-Needs the agent ledgers (ledger.csv) and rule_policy.py's rule_ledger.csv in every
+The record of why the paid agents were dropped (21 Dec 2026). Needs the 18 Dec agent
+ledgers (ledger.csv) and rule_ledger.csv from `rule_policy.py --dry-run` in every
 runs/city/spotfix/<owner>. Writes runs/city/spotfix_review/index.html and img/*.jpg:
 for sampled buildings in each issue x agreement cell, the 2025 photo, the LiDAR roof,
 and a 3-D view plus a model-minus-LiDAR error map of the original, the agent's fix and

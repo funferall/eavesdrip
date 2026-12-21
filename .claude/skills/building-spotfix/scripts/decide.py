@@ -4,7 +4,7 @@ usage: python decide.py WORKSPACE KEY FIX accept|reject --evidence "..." --reaso
        (FIX = none rejects a false-alarm flag without running a fix)
        python decide.py WORKSPACE --show
 
---evidence: what you SAW in the review sheet (aerial, LiDAR, error panels), in your words.
+--evidence: what the review sheet or the rule measured (aerial, LiDAR, error panels), in your words.
 --reason: why this fix is right or wrong for this building.
 One row per KEY: a new decision replaces the old one. accept is refused when the
 fix is not manifold, or when it makes roof MAE worse by more than 0.05 m, unless
@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--reason", default="")
     ap.add_argument("--override", default="")
     ap.add_argument("--show", action="store_true")
-    ap.add_argument("--by", default="agent", help="who decided: agent name, 'rule' or a reviewer model")
+    ap.add_argument("--by", default="reviewer", help="who decided: 'rule' or the reviewer's name")
     a = ap.parse_args()
     ws = ws_path(a.ws)
     led = ws / "ledger.csv"

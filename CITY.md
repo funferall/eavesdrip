@@ -1,6 +1,6 @@
-# Cambridge city run and agent spot fixes
+# Cambridge city run
 
-Scripts in `city/` run eavesdrip on every Cambridge LiDAR tile and then repair the worst buildings with a cheap model (gpt-6-luna through the Codex CLI), audited by a stronger one (gpt-6-sol). Outputs go to `runs/city/`, which is not tracked.
+Scripts in `city/` run eavesdrip on every Cambridge LiDAR tile, repair the worst buildings with free rules, merge, and paint. Outputs go to `runs/city/`, which is not tracked. [README.md](README.md) has the overview and the commands.
 
 ## Pipeline: `city/run_city.py`
 
@@ -15,30 +15,33 @@ python city/run_city.py --workers 1 --jobs 2
 * Restartable: owners with a `DONE` file are skipped.
 * Policy: `--policy roofer-first` (default) reproduces the first 13 tiles. The script works with the code before and after the regular policy (PR #2: one Roofer run, `hybrid_finish.py --repeat`). It passes `--runs 2`, `--repeat` and `--no-straighten` where needed, so roofer-first stays roofer-first. It refuses to mix policies across tiles unless `--allow-mixed` is given. To use `--policy regular`, rerun the whole city.
 
-## Spot fixes: `.claude/skills/building-spotfix` and `city/spotfix_city.py`
+## Spot fixes: `city/spotfix_city.py` and `.claude/skills/building-spotfix`
 
 ```powershell
-python city/spotfix_city.py --sessions 2 --budget 60
+python city/spotfix_city.py            # every finished owner whose neighbours are finished
+python city/merge_city.py
 ```
 
 1. **prepare.py --owner --mosaic** reads one owner and stitches the neighbours' grids (bounds plus 200 m), so buildings that cross a tile edge keep their LiDAR. It also loads the neighbours' plans, so their buildings are not reported as missed.
-2. **triage.py** scores every building against the class 6 roof (0.5 m cells) and flags candidates. Only buildings mostly on Cambridge tax parcels are flagged. Each candidate is routed to `queue`:
-   * `agent`: luna looks at it.
-   * `auto`: a rule splits it.
+2. **triage.py** scores every building against the class 6 roof (0.5 m cells) and flags candidates. Only buildings mostly on Cambridge tax parcels are flagged. Each candidate gets a `queue`:
+   * `auto`: a clean split (next step).
+   * `rule`: rebuilt and judged by `rule_policy.py`.
    * `none`: recorded only. This covers sloped roofs that need a roof fit, footprints outside the LiDAR, and demolished buildings.
-3. **auto_split.py** splits merged row houses without an agent. It does this only when every MassGIS roofprint sits at least 60% in its own parcel, the roofprints cover the plan, and the roof error is under 0.8 m. Every roofprint must get a piece, the result must be manifold, and volume must stay within 0.5%.
-4. **luna batches** take 12 keys per Codex session, with several sessions at once. The agent uses `look.py`, which shows the 2025 aerial, the LiDAR and the error. It then runs the fix and records it with `decide.py --by luna`. `decide.py` refuses an accept that is not manifold or makes the error worse.
-5. **sol audit** covers every risky accept plus a random 10%: added buildings, low roof cover, sloped roofs and big splits. Sol overturns decisions with `--by sol`, and `ledger_history.csv` keeps both decisions.
-6. `city/merge_city.py` writes `final.city.json` per owner (schema-valid CityJSON 2.0.1) and `final/cambridge_buildings.gpkg`. `city/gallery_city.py` and `city/preview_city.py` make the gallery and a 3-D viewer.
+3. **auto_split.py** splits merged row houses when every MassGIS roofprint sits at least 60% in its own parcel, the roofprints cover the plan, and the roof error is under 0.8 m. Every roofprint must get a piece, the result must be manifold, and volume must stay within 0.5%. Splits it cannot finish go to the next step.
+4. **rule_policy.py** rebuilds every `rule` candidate and keeps a fix only on measured evidence (rules in the skill's SKILL.md). Vegetation comes from the near-infrared band of the 2025 orthos, which `spotfix_city.py` downloads into `paint/_downloads/2025` (paint reuses them). Decisions go to `ledger.csv` through `decide.py --by rule`; rejected missed roofprints go to `qa_missed.geojson`.
+5. **merge_city.py** writes `final.city.json` per owner (schema-valid CityJSON 2.0.1) and `final/cambridge_buildings.gpkg`, with the `qa_missed` layer. `city/gallery_city.py` and `city/preview_city.py` make a gallery and a 3-D viewer.
+
+A person can overrule any decision with `decide.py ... --by <name>`; the rules never overwrite it.
 
 `fix_tiers.py` refuses two cases. It refuses footprints with less than 95% of their area inside LiDAR grids; this happened in luna's first trial at Rindge & Latin, where the tool invented a slab at the tile edge. It also refuses roofs where more than 35% of the cells slope 12–60°; in the same trial the hipped roof at 1341 Mass Ave became a ziggurat. PR #2's `tiers.py` has its own fit gate: 60% of returns within 0.4 m of a tier, and error within 0.20 m of V7. Both reject pitched roofs.
 
+## Agents versus rules (21 Dec 2026)
+
+The 18 Dec run used paid AI agents for the `rule` queue: luna (gpt-6-luna through the Codex CLI) made the fixes and sol audited them, for $10.16. `rule_policy.py` then re-decided the same 662 buildings for free and agreed on 90%: merged 95%, roofs 86% (same median roof error after the fix, 0.52 m), missed buildings 80%. Agent and rule outcomes differ on 68 buildings, 0.2% of the city. Their only real edge was recognising parking lots and real buildings in the photo, which the `qa_missed` layer now leaves to a person. The agent code was removed; `city/spotfix_review.py` rebuilds the comparison page from the 18 Dec ledgers in `runs/city/spotfix_review/`.
+
 ## What we learned (16 Dec 2026)
 
-* **Memory on 16 GB:** 4 GIS workers with 8 Roofer jobs was too much. Running the pipeline and the spot fixes at the same time was also too much, even with 1 worker. The spikes come from loading a 50–75 MB CityJSON while luna sessions each load their workspace. Claude Code stopped its background jobs three times. Run the pipeline first and the spot fixes after it.
-* **Speed:** tiles took 6–13 min with 2 workers and 18–20 min with 1 worker. Roofer is about half of that.
+* **Memory on 16 GB:** 4 GIS workers with 8 Roofer jobs was too much. Running the pipeline and the spot fixes at the same time was also too much, even with 1 worker. Claude Code stopped its background jobs three times. Run the steps one after another.
+* **Speed:** tiles took 6–13 min with 2 workers and 15–26 min with 1 worker. Roofer is about half of that.
 * **Non-Cambridge tiles:** about a third of the tiles are mostly Belmont, Watertown, Arlington or Somerville. They are needed as neighbours, but they cost no spot-fix work.
-* **Cost:** luna cost $0.14 for 8 sessions and Sol $0.39 for 3 audits on the first tiles.
-  * On 322693, luna made 42 decisions.
-  * Sol audited 16 of them and overturned 3, all added "missed" buildings whose height the LiDAR did not support.
-* **Missed roofprints:** most are stale MassGIS roofprints for buildings that are gone or under trees. luna rejected them correctly.
+* **Missed roofprints:** most are stale MassGIS roofprints for buildings that are gone or under trees, so most missed candidates are rightly rejected.

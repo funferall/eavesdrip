@@ -4,7 +4,8 @@ For every finished owner: owners/<tile>/final.city.json = eavesdrip parents with
 accepted fix applied (replaced solids, split pieces as separate buildings, added
 missed buildings), and one city-wide GeoPackage final/cambridge_buildings.gpkg with
 footprints, heights and the fix status of every building. Rejected or unreviewed
-buildings keep eavesdrip's geometry.
+buildings keep eavesdrip's geometry. A second layer, qa_missed, holds the MassGIS
+roofprints the rules declined to add (rule_policy.py), for a person to check in GIS.
 
 usage: python merge_city.py
 """
@@ -135,6 +136,28 @@ def main():
         cj["metadata"] = dict(cj.get("metadata", {}), title=f"eavesdrip + spot fixes, {O.name}")
         (O / "final.city.json").write_text(json.dumps(cj, separators=(",", ":")))
     ds.CommitTransaction()
+    qa = ds.CreateLayer("qa_missed", srs, ogr.wkbMultiPolygon)
+    for n, t in [("KEY", ogr.OFTString), ("OWNER_TILE", ogr.OFTString), ("ADDRESS", ogr.OFTString),
+                 ("REASON", ogr.OFTString), ("VEG_FRAC", ogr.OFTReal), ("TALL_FRAC", ogr.OFTReal),
+                 ("AREA_M2", ogr.OFTReal), ("FIT_MAE_M", ogr.OFTReal)]:
+        qa.CreateField(ogr.FieldDefn(n, t))
+    ds.StartTransaction()
+    for O in sorted(owners.iterdir()):
+        p = root / "spotfix" / O.name / "qa_missed.geojson"
+        if not (O / "DONE").exists() or not p.exists() or (a.only and not any(O.name.endswith(x) for x in a.only)):
+            continue
+        for ft in json.loads(p.read_text())["features"]:
+            q, pr = ogr.Feature(qa.GetLayerDefn()), ft["properties"]
+            for n, k in [("KEY", "key"), ("ADDRESS", "address"), ("REASON", "reason"), ("VEG_FRAC", "veg_frac"),
+                         ("TALL_FRAC", "tall_frac"), ("AREA_M2", "area_m2"), ("FIT_MAE_M", "mae_after_m")]:
+                if pr.get(k) not in (None, ""):
+                    q.SetField(n, pr[k] if n in ("KEY", "ADDRESS", "REASON") else float(pr[k]))
+            q.SetField("OWNER_TILE", O.name[-11:])
+            g = ogr.CreateGeometryFromJson(json.dumps(ft["geometry"]))
+            q.SetGeometry(ogr.ForceToMultiPolygon(g))
+            qa.CreateFeature(q)
+    ds.CommitTransaction()
+    stats["qa_missed"] = qa.GetFeatureCount()
     stats["unchanged_buildings"] = stats.pop("buildings")
     stats["features_in_gpkg"] = lyr.GetFeatureCount()
     ds = None

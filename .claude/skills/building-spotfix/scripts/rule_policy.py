@@ -1,9 +1,10 @@
-"""Decide every agent-queue candidate with fixed rules instead of an agent (no API cost).
+"""Decide every flagged building with fixed rules on free data (no agents, no API).
 
-usage: python rule_policy.py WORKSPACE --ortho ORTHO.vrt [--only KEY ...]
+usage: python rule_policy.py WORKSPACE --ortho ORTHO.vrt [--only KEY ...] [--dry-run]
 
-Runs the same rebuild scripts the agent would (fix_split.py, fix_tiers.py) with fixed
-settings, and accepts a fix only when free evidence supports it:
+Runs the rebuild scripts (fix_split.py, fix_tiers.py) with fixed settings on every
+candidate triage.py queued as `rule` (and every split auto_split.py gave up on), and
+accepts a fix only when the evidence supports it:
 
   merged            fix_split by roofprints keeping all plan area (nothing real is dropped); accept if
                     manifold, >= 2 pieces, every piece >= 15 m2, and MAE / p90 not worse.
@@ -13,9 +14,13 @@ settings, and accepts a fix only when free evidence supports it:
                     LiDAR is >= 2.5 m above ground on >= 70% of it (a building stands there),
                     < 20% of it is vegetation in the 2025 near-infrared, and MAE <= 1 m.
 
-Vegetation is NDVI > 0.2 from the 4-band MassGIS 2025 orthos (band 4 is near-infrared), standing
-in for the agent's look at the photo. Writes WORKSPACE/fixes/KEY/rule_* and WORKSPACE/rule_ledger.csv;
-the agent ledger (ledger.csv) is never touched.
+Vegetation is NDVI > 0.2 from the 4-band MassGIS 2025 orthos (band 4 is near-infrared).
+Every decision goes into WORKSPACE/ledger.csv (by = rule), which merge_city.py applies;
+a decision a person made there (by = anything else) is kept. WORKSPACE/rule_ledger.csv
+adds the measurements, and WORKSPACE/qa_missed.geojson lists the rejected missed
+roofprints for a person to check in GIS. --dry-run writes rule_ledger.csv only.
+On Cambridge these rules matched the paid agents on 90% of 662 buildings
+(city/spotfix_review.py).
 """
 
 import argparse, contextlib, csv, io, json, runpy, sys
@@ -178,29 +183,61 @@ def decide(ws, B, ortho, key, issue):
     return row
 
 
+def record(ws, row):
+    """Write one rule decision to ledger.csv through decide.py (same checks as a person's)."""
+    fix = row["fix"] if row["fix"] and (ws / "fixes" / row["key"] / row["fix"] / "metrics.json").exists() else "none"
+    m = (f"MAE {row.get('mae_before_m', '-')} -> {row.get('mae_after_m', '-')} m" if fix != "none" else "no fix built")
+    ev = f"rule check, no image: {m}; vegetation {row.get('veg_frac', '-')}; LiDAR >2.5 m {row.get('tall_frac', '-')}"
+    dec = row["decision"] if fix != "none" else "reject"
+    ok, msg = run("decide.py", ws, row["key"], fix, dec, "--by", "rule", "--evidence", ev,
+                  "--reason", (row["reason"] or "rule").ljust(10))
+    if not ok and dec == "accept":  # decide.py refused it: record the rejection instead
+        row.update(decision="reject", reason=f"{row['reason']}; decide.py: {msg.strip()[-80:]}")
+        run("decide.py", ws, row["key"], fix, "reject", "--by", "rule", "--evidence", ev, "--reason", row["reason"])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ws", type=Path)
     ap.add_argument("--ortho", type=Path, required=True, help="VRT of the 4-band 2025 orthos (EPSG of the workspace)")
     ap.add_argument("--only", nargs="+")
+    ap.add_argument("--dry-run", action="store_true", help="write rule_ledger.csv only; leave ledger.csv alone")
     a = ap.parse_args()
     ws = ws_path(a.ws)
     B = base(ws)
     ortho = Ortho(a.ortho)
-    cand = [r for r in csv.DictReader((ws / "candidates.csv").open(encoding="utf-8")) if r["queue"] == "agent"]
+    rows_of = lambda p: list(csv.DictReader(p.open(encoding="utf-8"))) if p.exists() else []
+    allc = {r["key"]: r for r in rows_of(ws / "candidates.csv")}
+    keys = [k for k, r in allc.items() if r["queue"] in ("rule", "agent")]  # "agent": workspaces from before 12-21
+    keys += [r["key"] for r in rows_of(ws / "split_failed.csv") + rows_of(ws / "agent_extra.csv")
+             if r["key"] in allc and r["key"] not in keys]
     if a.only:
-        cand = [r for r in cand if r["key"] in a.only]
-    rows = []
-    for r in cand:
-        first = (r["issues"] or "").split("|")[0]
-        issue = "missed" if first.startswith("missed") else first
-        rows.append(decide(ws, B, ortho, r["key"], issue))
+        keys = [k for k in keys if k in a.only]
+    people = {r["key"] for r in rows_of(ws / "ledger.csv") if r.get("by") != "rule"}
+    if not a.dry_run:
+        keys = [k for k in keys if k not in people]
+    rows, qa = [], []
+    for k in keys:
+        first = (allc[k]["issues"] or "").split("|")[0]
+        issue = "missed" if first.startswith("missed") else ("merged" if allc[k]["queue"] == "auto" else first)
+        row = decide(ws, B, ortho, k, issue)
+        if not a.dry_run:
+            record(ws, row)
+        rows.append(row)
+        if issue == "missed" and row["decision"] == "reject":
+            rp = next((r for r in B["roofprints"] if "RP" + str(r["id"]) == k), None)
+            if rp is not None:
+                qa.append(dict(type="Feature", geometry=json.loads(sh.to_geojson(rp["geom"])),
+                               properties={c: row.get(c) for c in ("key", "reason", "veg_frac", "tall_frac", "area_m2",
+                                                                   "mae_after_m")} | dict(address=allc[k]["address"])))
     with (ws / "rule_ledger.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
+    (ws / "qa_missed.geojson").write_text(json.dumps(dict(type="FeatureCollection", features=qa)))
     acc = sum(r["decision"] == "accept" for r in rows)
-    print(f"{ws.name}: {len(rows)} candidates, {acc} accepted by rule, {len(rows) - acc} rejected")
+    print(f"{ws.name}: {len(rows)} candidates, {acc} accepted by rule, {len(rows) - acc} rejected, "
+          f"{len(qa)} missed roofprints for QA")
 
 
 if __name__ == "__main__":

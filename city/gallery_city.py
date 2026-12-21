@@ -2,8 +2,8 @@
 
 usage: python gallery_city.py [--per-method 6] [--no-render]
 Writes runs/city/final/{stats.json, overview.png, gallery.html, img/}.
-Renders (Blender, ~1 min each) a sample per fix method: the biggest improvements, a
-random pick, and every decision the sol audit overturned.
+Renders (Blender, ~1 min each) a sample per fix method: the biggest improvements and a
+random pick. Lists the rejected candidates with the rule's reason.
 """
 
 import argparse, csv, html, json, random, shutil, subprocess, sys
@@ -28,7 +28,7 @@ def main():
     ap.add_argument("--no-render", action="store_true")
     a = ap.parse_args()
     (OUT / "img").mkdir(parents=True, exist_ok=True)
-    led, cands, audited, scores = [], [], set(), []
+    led, cands, scores = [], [], []
     for W in sorted((CITY / "spotfix").iterdir()):
         if not (W / "candidates.csv").exists():
             continue
@@ -44,14 +44,6 @@ def main():
         for r in rows_of(W / "ledger.csv"):
             r.update(tile=tile, ws=str(W), address=addr.get(r["key"], ""))
             led.append(r)
-        for k in (W / "batches").glob("sol_*.keys") if (W / "batches").exists() else []:
-            audited |= {(tile, x) for x in k.read_text().split()}
-        for r in rows_of(W / "ledger_history.csv"):
-            if r.get("by") == "sol":
-                for x in led:
-                    if x["tile"] == tile and x["key"] == r["key"]:
-                        x["overturned"] = r.get("replaced", "")
-    # Luna's own first decision per audited key, from history.
     def f(x):
         try:
             return float(x)
@@ -62,12 +54,6 @@ def main():
     by_method = Counter((r["method"], r["by"]) for r in acc)
     mae_b = np.array([f(r["mae_before_m"]) for r in acc if r["method"] != "split"])
     mae_a = np.array([f(r["mae_after_m"]) for r in acc if r["method"] != "split"])
-    cost = {}
-    log = CITY / "spotfix.log"
-    if log.exists():
-        for line in log.read_text(encoding="utf-8").splitlines():
-            if " spend $" in line or "ALL SPOT FIXES DONE" in line:
-                cost["last_log_line"] = line
     stats = dict(
         buildings_scored=len(scores),
         median_roof_mae_m=round(float(np.nanmedian([f(r["mae_m"]) for r in scores])), 3) if scores else None,
@@ -76,10 +62,7 @@ def main():
         candidate_issues=Counter(i for r in cands for i in r["issues"].split("|")),
         decisions=Counter(f"{r['decision']} by {r['by']}" for r in led),
         accepted_by_method=Counter(f"{m} by {b}" for (m, b) in by_method.elements()),
-        audited=len(audited),
-        overturned_by_sol=sum(1 for r in led if r.get("by") == "sol"),
         mean_mae_before_after_rebuilt=[round(float(np.nanmean(mae_b)), 3), round(float(np.nanmean(mae_a)), 3)] if len(mae_b) else None,
-        cost=cost,
     )
     stats = json.loads(json.dumps(stats, default=lambda o: {str(k): v for k, v in o.items()} if isinstance(o, dict) else str(o)))
     (OUT / "stats.json").write_text(json.dumps(stats, indent=1))
@@ -110,8 +93,8 @@ def main():
             for k in ["", "auto_split", "split", "tiers", "extrude"]:
                 if k in groups:
                     ax.add_collection(PolyCollection(groups[k], facecolor=col[k], edgecolor="none",
-                                                     label={"": "unchanged", "auto_split": "split by rule",
-                                                            "split": "split by luna", "tiers": "rebuilt (tiers/flat)",
+                                                     label={"": "unchanged", "auto_split": "split (roofprint per parcel)",
+                                                            "split": "split (rule check)", "tiers": "rebuilt (tiers/flat)",
                                                             "extrude": "added (missed building)"}[k] + f" ({len(groups[k])})"))
             ax.autoscale()
             ax.set_aspect("equal")
@@ -133,8 +116,7 @@ def main():
         top = rs[: a.per_method // 2]
         rest = [r for r in rs if r not in top]
         pick += top + rnd.sample(rest, min(len(rest), a.per_method - len(top)))
-    pick += [r for r in led if r.get("by") == "sol" and r not in pick]
-    rejects = [r for r in led if r["decision"] == "reject" and r["by"] == "luna"]
+    rejects = [r for r in led if r["decision"] == "reject"]
     cards = []
     for r in pick:
         W = Path(r["ws"])
@@ -148,12 +130,11 @@ def main():
         lname = "look_" + name
         if look.exists():
             shutil.copy(look, OUT / "img" / lname)
-        verdict = ("<b>Overturned by sol</b> (was: " + html.escape(r.get("overturned", "")) + ")") if r.get("by") == "sol" else \
-                  ("Audited by sol: upheld" if (r["tile"], r["key"]) in audited else
-                   ("Rule-based, no image check" if r["by"] == "rule" else "Not audited"))
+        verdict = "Rule decision (LiDAR, roofprints, parcels, 2025 near-infrared)" if r["by"] == "rule" else \
+                  f"Decided by {html.escape(r['by'])}"
         pic = f'<a href="img/{name}"><img src="img/{name}"></a>' if (OUT / "img" / name).exists() else '<p class="wait">no render</p>'
         lk = f' &middot; <a href="img/{lname}">review sheet</a>' if (OUT / "img" / lname).exists() else ""
-        cls = "bad" if r.get("by") == "sol" else ("ok" if (r["tile"], r["key"]) in audited else "")
+        cls = "ok" if r["by"] == "rule" else ""
         cards.append(f'''<section class="{cls}"><h2>{html.escape(r['address'][:80] or r['key'])} <small>{r['tile']} &middot; {r['key']} &middot; {r['fix']} &middot; {r['decision']} by {r['by']} &middot; roof MAE {r['mae_before_m'] or '–'} → {r['mae_after_m'] or '–'} m</small></h2>
 {pic}<p><b>Evidence:</b> {html.escape(r['evidence'])}<br><b>Reason:</b> {html.escape(r['reason'])}</p><p class="note">{verdict}{lk}</p></section>''')
     rj = "".join(f"<tr><td>{r['tile']}</td><td>{html.escape(r['address'][:50])}</td><td>{r['key']}</td><td>{html.escape(r['reason'][:140])}</td></tr>"
@@ -167,11 +148,11 @@ h2{{font-size:18px;margin:4px 0 10px}}small{{font-weight:normal;color:#555;font-
 table{{border-collapse:collapse;font-size:13px;background:#fff}}td{{border-bottom:1px solid #e3e5e8;padding:3px 8px;vertical-align:top}}pre{{background:#fff;padding:10px}}</style></head><body>
 <h1>Cambridge, MA: eavesdrip + spot fixes</h1>
 <p>Orange = eavesdrip before; blue or pastel = after (each split piece gets its own colour); white = neighbours.
-Green edge = sol audited and upheld; red edge = sol overturned luna; grey = not audited.</p>
+Green edge = decided by the rules; grey = decided by a person.</p>
 <p><a href="overview.png"><img src="overview.png" style="max-width:900px"></a></p>
 <pre>{html.escape(json.dumps(s, indent=1))}</pre>
 <h2>Sample of fixes</h2>{''.join(cards)}
-<h2>Luna's rejections (first 400)</h2><table>{rj}</table></body></html>''', encoding="utf-8")
+<h2>Rejected candidates (first 400)</h2><table>{rj}</table></body></html>''', encoding="utf-8")
     print(OUT / "gallery.html")
 
 
