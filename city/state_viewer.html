@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eavesdrip · 3-D buildings</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/widgets.css">
+<style>
+html,body,#scene{width:100%;height:100%;margin:0;overflow:hidden}
+body{background:#cddbe0;color:#132d35;font:14px system-ui}
+aside{position:absolute;left:18px;top:18px;padding:13px 16px;background:#fffffff2;border-radius:7px;box-shadow:0 1px 6px #183e4922;max-width:360px}
+strong{font-size:17px;letter-spacing:-.5px;margin-right:10px}
+button{font:inherit;font-size:13px;background:white;border:1px solid #ccc;border-radius:4px;padding:4px 9px;cursor:pointer;color:inherit}
+button:hover{background:#d9efec}
+#status{font-size:12px;margin-top:6px}
+code{font-size:12px}
+</style>
+<div id="scene"></div>
+<aside><strong>3-D buildings</strong><button id="ground">Hide ground</button>
+<div id="status" role="status">Loading…</div></aside>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js"></script>
+<script>
+// One tileset for the whole set (written by city/publish_state.py): tileset.json -> blocks -> each tile's
+// own tileset -> overview/detail meshes, fetched only as the camera comes near. The ground has the same
+// tree under ground/; the MassGIS 2025 orthos are streamed from ArcGIS Online and draped on it (see
+// city/paint_viewer.html for why maximumLevel is 21).
+const START=/*START*/[0,0];
+const MASSGIS_2025='https://tiles.arcgis.com/tiles/hGdibHYSPO59RG1h/arcgis/rest/services/Massachusetts_Aerial_Imagery_2025/MapServer/tile/{z}/{y}/{x}';
+async function show(){
+ const C=Cesium, status=document.querySelector('#status');
+ const viewer=new C.Viewer('scene',{globe:false,skyBox:false,skyAtmosphere:false,
+    baseLayer:false,baseLayerPicker:false,animation:false,timeline:false,geocoder:false,
+    homeButton:false,sceneModePicker:false,navigationHelpButton:false,fullscreenButton:false,
+    infoBox:false,selectionIndicator:false,scene3DOnly:true,msaaSamples:1});
+ const scene=viewer.scene;
+ scene.backgroundColor=C.Color.fromCssColorString('#d9e3e5');
+ scene.fog.enabled=false;
+ const man=await (await fetch('manifest.json')).json();
+ const buildings=await C.Cesium3DTileset.fromUrl('tileset.json',{maximumScreenSpaceError:16});
+ scene.primitives.add(buildings);
+ let ground=null;
+ try{
+   ground=await C.Cesium3DTileset.fromUrl('ground/tileset.json',{maximumScreenSpaceError:16});
+   ground.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({url:MASSGIS_2025,
+      tilingScheme:new C.WebMercatorTilingScheme(),maximumLevel:21,credit:'Imagery: MassGIS 2025'}));
+   scene.primitives.add(ground);
+ }catch(e){console.warn('no ground',e)}
+ const btn=document.querySelector('#ground');
+ btn.hidden=!ground;
+ btn.onclick=()=>{ground.show=!ground.show;btn.textContent=ground.show?'Hide ground':'Show ground'};
+ viewer.camera.setView({destination:C.Cartesian3.fromDegrees(START[0],START[1]-0.035,2200),
+    orientation:{heading:0,pitch:C.Math.toRadians(-35),roll:0}});
+ const say=()=>{status.textContent=`${man.tiles} tiles · ${man.buildings.toLocaleString()} buildings`+
+    (buildings.tilesLoaded?'':' · loading…')};
+ buildings.allTilesLoaded.addEventListener(say);
+ buildings.loadProgress.addEventListener(say);
+ say();
+ window.state={viewer,buildings,ground};
+}
+show().catch(e=>{document.querySelector('#status').textContent=e.message;console.error(e)});
+</script></html>

@@ -105,6 +105,33 @@ Then open http://127.0.0.1:8000/paint/viewer.html. Results are in `runs/city/`:
 | `final/cambridge_buildings.gpkg` | footprints, heights, roof error and fix of every building; `qa_missed` layer |
 | `spotfix/<tile>/ledger.csv` | every spot-fix decision with its measurements |
 
+## Publish one URL for QGIS, ArcGIS Pro and Cesium
+
+```
+python city/publish_state.py runs/state                 # every finished tile under runs/city
+python city/publish_state.py runs/state --root runs/z18 --root runs/z19   # combine runs and UTM zones
+```
+
+This writes one streamable set, which works like a VRT. A client reads the small top `tileset.json`, then
+opens a block or tile's own file only when the user zooms toward it. Each tile switches from a coarse
+overview to the full detail meshes by distance. Cambridge (24 tiles, 36,598 buildings) is 0.8 GB and takes
+about 4 minutes.
+
+| File | Use it in |
+|---|---|
+| `tileset.json` | 3D buildings: QGIS (Layer → Add Layer → Cesium 3D Tiles, from a URL); ArcGIS Pro 3.2+ (Add Data From Path, layer type 3D Object); Cesium |
+| `footprints.fgb` | Footprints with heights; QGIS and GDAL stream it from the URL (`/vsicurl/https://…/footprints.fgb`) |
+| `footprints.gpkg` | The same footprints, to download (ArcGIS Pro, QGIS) |
+| `ground/tileset.json` | Ground mesh for Cesium, to drape the 2025 imagery on |
+| `index.html` | Cesium viewer of the whole set |
+
+Put it on S3 with the `aws s3 sync` commands in the script's docstring. The bucket needs CORS (GET from
+any origin) for web viewers.
+
+| QGIS 4.4 3D view, streaming from the URL | Cesium (`index.html`) |
+|---|---|
+| ![QGIS](docs/img/stream-qgis.jpg) | ![Cesium](docs/img/stream-cesium.jpg) |
+
 ## Before running the whole state
 
 Cambridge is 24 tiles; Massachusetts is about 12,000. Some things are still wired for the Cambridge run:
