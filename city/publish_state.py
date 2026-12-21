@@ -1,6 +1,6 @@
 """Bundle painted tiles into one streamable set: one URL for QGIS, ArcGIS Pro and Cesium.
 
-usage: python city/publish_state.py OUT [--root runs/city ...] [--block-deg 0.25] [--copy]
+usage: python city/publish_state.py OUT [--root runs/city ...] [--url BASE] [--block-deg 0.25] [--copy]
 
 Reads every finished paint/<tile>/delivery under each --root (several runs, e.g. one per UTM zone,
 combine into one set) and writes
@@ -13,6 +13,7 @@ combine into one set) and writes
                                     over HTTP in QGIS and GDAL (/vsicurl/), so it needs no download
   OUT/footprints.gpkg               the same as a GeoPackage, for download (ArcGIS Pro, QGIS)
   OUT/index.html                    Cesium viewer of the whole set
+  OUT/buildings.lyrx                with --url: ArcGIS Pro layer file for tileset.json (3D object type)
   OUT/manifest.json                 tiles, buildings, bytes
 
 The tree works like a VRT: a client reads the small top file, then each block file and each tile's
@@ -182,6 +183,19 @@ def viewer(out, start):
                                     encoding="utf-8")
 
 
+def pro_layer(out, url):
+    """ArcGIS Pro layer file for the buildings. Pro asks for a layer type (integrated mesh or 3D object)
+    when a tileset is added by hand, and arcpy 3.2 cannot add one at all; this file carries the type."""
+    doc = {"type": "CIMLayerDocument", "version": "3.2.0", "build": 49743,
+           "layers": ["CIMPATH=tiles3d/buildings.json"],
+           "layerDefinitions": [{"type": "CIMTiles3DLayer", "name": "3-D buildings", "visibility": True,
+                                 "uRI": "CIMPATH=tiles3d/buildings.json", "layerType": "Operational",
+                                 "tiles3DLayerType": "Object3D",
+                                 "dataConnection": {"type": "CIMTiles3DDataConnection",
+                                                    "uRI": url.rstrip("/") + "/tileset.json"}}]}
+    (out / "buildings.lyrx").write_text(json.dumps(doc, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
@@ -189,6 +203,8 @@ def main():
     ap.add_argument("--block-deg", type=float, default=0.25, help="block size in degrees (~20-28 km in MA)")
     ap.add_argument("--copy", action="store_true", help="copy ground GLBs instead of hard-linking them")
     ap.add_argument("--no-footprints", action="store_true")
+    ap.add_argument("--url", help="public base URL of OUT (e.g. https://BUCKET.s3.amazonaws.com/3d); writes "
+                                  "buildings.lyrx for ArcGIS Pro")
     a = ap.parse_args()
     out = a.out.resolve()
     roots = [r.resolve() for r in (a.root or [E / "runs" / "city"])]
@@ -231,6 +247,8 @@ def main():
         tree(out, Path("ground"), ground, a.block_deg, ROOT_ERROR)
     nfoot = 0 if a.no_footprints else footprints(out, sorted(found.items()))
     viewer(out, union([b[1] for b in build]))
+    if a.url:
+        pro_layer(out, a.url)
     man = dict(tiles=len(build), blocks=nb, buildings=nfoot or nbuild, footprint_epsg=FOOT_EPSG,
                vertical="NAVD88 (GEOID18) metres in footprints; ellipsoidal in 3D Tiles",
                building_bytes=nbytes, roots=[str(r) for r in roots], built=time.strftime("%Y-%m-%d %H:%M"))

@@ -108,7 +108,7 @@ Then open http://127.0.0.1:8000/paint/viewer.html. Results are in `runs/city/`:
 ## Publish one URL for QGIS, ArcGIS Pro and Cesium
 
 ```
-python city/publish_state.py runs/state                 # every finished tile under runs/city
+python city/publish_state.py runs/state --url https://BUCKET.s3.amazonaws.com/3d   # every finished tile under runs/city
 python city/publish_state.py runs/state --root runs/z18 --root runs/z19   # combine runs and UTM zones
 ```
 
@@ -119,7 +119,8 @@ about 4 minutes.
 
 | File | Use it in |
 |---|---|
-| `tileset.json` | 3D buildings: QGIS (Layer → Add Layer → Cesium 3D Tiles, from a URL); ArcGIS Pro 3.2+ (Add Data From Path, layer type 3D Object); Cesium |
+| `tileset.json` | 3D buildings: QGIS (Layer → Add Layer → Cesium 3D Tiles, from a URL); ArcGIS Pro 3.2+ (Add Data From Path, layer type 3D Object, in a local or global scene); Cesium |
+| `buildings.lyrx` | With `--url`: an ArcGIS Pro layer file for `tileset.json` with the 3D Object type already set (arcpy 3.2 cannot add a tileset any other way) |
 | `footprints.fgb` | Footprints with heights; QGIS and GDAL stream it from the URL (`/vsicurl/https://…/footprints.fgb`) |
 | `footprints.gpkg` | The same footprints, to download (ArcGIS Pro, QGIS) |
 | `ground/tileset.json` | Ground mesh for Cesium, to drape the 2025 imagery on |
@@ -128,9 +129,9 @@ about 4 minutes.
 Put it on S3 with the `aws s3 sync` commands in the script's docstring. The bucket needs CORS (GET from
 any origin) for web viewers.
 
-| QGIS 4.4 3D view, streaming from the URL | Cesium (`index.html`) |
-|---|---|
-| ![QGIS](docs/img/stream-qgis.jpg) | ![Cesium](docs/img/stream-cesium.jpg) |
+| QGIS 4.4 3D view, streaming from the URL | Cesium (`index.html`) | ArcGIS Pro 3.2 local scene, with footprints |
+|---|---|---|
+| ![QGIS](docs/img/stream-qgis.jpg) | ![Cesium](docs/img/stream-cesium.jpg) | ![ArcGIS Pro](docs/img/stream-arcgis.jpg) |
 
 ## Before running the whole state
 
