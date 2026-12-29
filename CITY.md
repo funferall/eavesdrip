@@ -26,7 +26,7 @@ python city/merge_city.py
 2. **triage.py** scores every building against the class 6 roof (0.5 m cells) and flags candidates. Only buildings mostly on Cambridge tax parcels are flagged. Each candidate gets a `queue`:
    * `auto`: a clean split (next step).
    * `rule`: rebuilt and judged by `rule_policy.py`.
-   * `none`: recorded only. This covers sloped roofs that need a roof fit, footprints outside the LiDAR, and demolished buildings.
+   * `none`: recorded only. This covers missed roofprints with a sloped top (often trees), footprints outside the LiDAR, and demolished buildings.
 3. **auto_split.py** splits merged row houses when every MassGIS roofprint sits at least 60% in its own parcel, the roofprints cover the plan, and the roof error is under 0.8 m. Every roofprint must get a piece, the result must be manifold, and volume must stay within 0.5%. Splits it cannot finish go to the next step.
 4. **rule_policy.py** rebuilds every `rule` candidate and keeps a fix only on measured evidence (rules in the skill's SKILL.md). Vegetation comes from the near-infrared band of the 2025 orthos, which `spotfix_city.py` downloads into `paint/_downloads/2025` (paint reuses them). Decisions go to `ledger.csv` through `decide.py --by rule`; rejected missed roofprints go to `qa_missed.geojson`.
 5. **merge_city.py** writes `final.city.json` per owner (schema-valid CityJSON 2.0.1) and `final/cambridge_buildings.gpkg`, with the `qa_missed` layer. `city/gallery_city.py` and `city/preview_city.py` make a gallery and a 3-D viewer.

@@ -77,11 +77,13 @@ def main():
         ds = ogr.Open(str(OUT / "cambridge_buildings.gpkg"))
         if ds is not None:
             col = {"": "#c9ccd1", "auto_split": "#6aa6d8", "split": "#2f6fb0", "tiers": "#d9822b", "flat": "#d9822b",
-                   "extrude": "#2e8b57"}
+                   "extrude": "#2e8b57", "slopes": "#b5482a"}
             fig, ax = plt.subplots(figsize=(14, 14), dpi=110)
             groups = {}
             for ft in ds.GetLayer(0):
                 fix = ft.GetField("FIX") or ""
+                if fix.endswith("slopes"):
+                    fix = "slopes"
                 fix = "split" if fix.startswith("split") else ("tiers" if fix.startswith(("tiers", "flat")) else
                                                              ("extrude" if fix.startswith("extrude") else fix))
                 g = ft.GetGeometryRef()
@@ -90,11 +92,12 @@ def main():
                     pts = np.array(ring.GetPoints())[:, :2]
                     groups.setdefault(fix if fix in col else "", []).append(pts)
             from matplotlib.collections import PolyCollection
-            for k in ["", "auto_split", "split", "tiers", "extrude"]:
+            for k in ["", "auto_split", "split", "tiers", "slopes", "extrude"]:
                 if k in groups:
                     ax.add_collection(PolyCollection(groups[k], facecolor=col[k], edgecolor="none",
                                                      label={"": "unchanged", "auto_split": "split (roofprint per parcel)",
                                                             "split": "split (rule check)", "tiers": "rebuilt (tiers/flat)",
+                                                            "slopes": "rebuilt (sloped roof)",
                                                             "extrude": "added (missed building)"}[k] + f" ({len(groups[k])})"))
             ax.autoscale()
             ax.set_aspect("equal")
@@ -109,7 +112,7 @@ def main():
     # Gallery sample.
     rnd = random.Random(7)
     pick = []
-    for meth in ("tiers", "flat", "extrude", "split", "auto_split"):
+    for meth in ("tiers", "flat", "slopes", "extrude", "split", "auto_split"):
         rs = [r for r in acc if (r["fix"] if meth == "auto_split" else r["method"]) == meth
               and (meth == "auto_split" or r["fix"] != "auto_split")]
         rs.sort(key=lambda r: -(f(r["mae_before_m"]) - f(r["mae_after_m"]) if meth != "split" else int(r["pieces"] or 0)))

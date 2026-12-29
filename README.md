@@ -38,7 +38,7 @@ LiDAR allows (`--flat`). No roofprints or parcels are used here, only the points
 
 ### 2. Fix the worst buildings (free, no API)
 
-`city/spotfix_city.py` scores every building against the LiDAR and flags three kinds of problem. It
+`city/spotfix_city.py` scores every building against the LiDAR and flags four kinds of problem. It
 rebuilds each flagged building and keeps the fix only when the measurements say it is better.
 
 ![Three spot fixes: a tall building rebuilt as flat tiers, row houses split apart, a missed building added](docs/img/spot-fixes.jpg)
@@ -46,6 +46,7 @@ rebuilds each flagged building and keeps the fix only when the measurements say 
 | Problem | Fix | Kept when |
 |---|---|---|
 | Roof far from the LiDAR (towers, flat blocks) | rebuild as flat height tiers | roof error falls by 20% and 0.25 m; never on sloped roofs |
+| Sloped roof more than 0.5 m off the LiDAR | fit a shed, gable, hip, mansard or gambrel to each wing | same rule as flat tiers: roof error falls by 20% and 0.25 m |
 | Row houses merged into one solid | split at MassGIS roofprint lines | every piece at least 15 m², roof error not worse |
 | Building the run missed | build it from its roofprint and the LiDAR | it stands 2.5 m tall on 70% of the roofprint, it is not trees in the 2025 near-infrared, and the fit is within 1 m |
 
@@ -150,8 +151,12 @@ Cambridge is 24 tiles; Massachusetts is about 12,000. Some things are still wire
 | [CITY.md](CITY.md) | The Cambridge run: settings, timings, memory, lessons |
 | [texture/README.md](texture/README.md) | Painting, placement, 3D Tiles, SLPK and ArcGIS Pro delivery |
 | [REGULAR.md](REGULAR.md) · [FLAT.md](FLAT.md) | The roof policy and the planar `--flat` option |
+| [SLOPES.md](SLOPES.md) | Fitted sloped roofs as a spot fix, and how they were tested |
 | [CAMBRIDGE_WALLS.md](CAMBRIDGE_WALLS.md) | Removing wall returns from class 6 before a run |
 | [REFERENCE.md](REFERENCE.md) | Single-tile and batch commands, the reconstruction method, output fields |
 | [START.md](START.md), [PILOT5.md](PILOT5.md)–[PILOT7.md](PILOT7.md), [VALIDATION.md](VALIDATION.md) | Earlier pilots and their results |
 
 USGS 3DEP and MassGIS data are public. These are experimental models, not official MassGIS or USGS products.
+
+The sloped-roof fitter is adapted from [Open Cambridge](https://github.com/burhanazeem/open-cambridge) (MIT);
+see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

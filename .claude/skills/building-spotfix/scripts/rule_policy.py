@@ -2,7 +2,7 @@
 
 usage: python rule_policy.py WORKSPACE --ortho ORTHO.vrt [--only KEY ...] [--dry-run]
 
-Runs the rebuild scripts (fix_split.py, fix_tiers.py) with fixed settings on every
+Runs the rebuild scripts (fix_split.py, fix_tiers.py, fix_slopes.py) with fixed settings on every
 candidate triage.py queued as `rule` (and every split auto_split.py gave up on), and
 accepts a fix only when the evidence supports it:
 
@@ -10,6 +10,7 @@ accepts a fix only when the evidence supports it:
                     manifold, >= 2 pieces, every piece >= 15 m2, and MAE / p90 not worse.
   bad / tall roofs  fix_tiers (tol 1 m; it refuses sloped roofs and LiDAR-edge footprints);
                     accept if MAE falls >= 20% and >= 0.25 m, p90 not worse, roof not tree-covered.
+  bad sloped roofs  fix_slopes (fitted gable, hip, mansard... per wing); accepted on the same rule.
   missed roofprint  fix_tiers --flat and tiers on the DSM, keep the lower MAE; accept if the
                     LiDAR is >= 2.5 m above ground on >= 70% of it (a building stands there),
                     < 20% of it is vegetation in the 2025 near-infrared, and MAE <= 1 m.
@@ -98,7 +99,7 @@ def metrics(ws, key, fix):
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def decide(ws, B, ortho, key, issue):
+def decide(ws, B, ortho, key, issue, sloped=False):
     row = dict(key=key, issue=issue, fix="", decision="reject", reason="")
     if key.startswith("RP"):
         rp = next((r for r in B["roofprints"] if "RP" + str(r["id"]) == key), None)
@@ -161,12 +162,13 @@ def decide(ws, B, ortho, key, issue):
         return row
 
     # bad_roof / tall_bad_roof
-    ok, msg = run("fix_tiers.py", ws, key, "--name", "rule_tiers")
-    m = metrics(ws, key, "rule_tiers") if ok else None
+    script, name = ("fix_slopes.py", "rule_slopes") if sloped else ("fix_tiers.py", "rule_tiers")
+    ok, msg = run(script, ws, key, "--name", name)
+    m = metrics(ws, key, name) if ok else None
     if not m:
-        return dict(row, fix="rule_tiers", reason=msg.strip().splitlines()[-1][:120] if msg.strip() else "tiers failed")
+        return dict(row, fix=name, reason=msg.strip().splitlines()[-1][:120] if msg.strip() else f"{name} failed")
     b, f = m["before"], m["after"]
-    row.update(fix="rule_tiers", mae_before_m=b.get("mae_m"), mae_after_m=f.get("mae_m"),
+    row.update(fix=name, mae_before_m=b.get("mae_m"), mae_after_m=f.get("mae_m"),
                p90_before_m=b.get("p90_m"), p90_after_m=f.get("p90_m"), pieces=m["pieces"])
     why = []
     if not m["manifold"]:
@@ -179,7 +181,7 @@ def decide(ws, B, ortho, key, issue):
     if (row["veg_frac"] or 0) >= 0.25:
         why.append(f"{row['veg_frac']:.0%} vegetation in 2025 NIR")
     row["decision"] = "reject" if why else "accept"
-    row["reason"] = "; ".join(why) or "flat tiers cut the roof error clearly"
+    row["reason"] = "; ".join(why) or f"{'fitted sloped roofs' if sloped else 'flat tiers'} cut the roof error clearly"
     return row
 
 
@@ -220,7 +222,7 @@ def main():
     for k in keys:
         first = (allc[k]["issues"] or "").split("|")[0]
         issue = "missed" if first.startswith("missed") else ("merged" if allc[k]["queue"] == "auto" else first)
-        row = decide(ws, B, ortho, k, issue)
+        row = decide(ws, B, ortho, k, issue, allc[k]["suggested_fix"] == "slopes")
         if not a.dry_run:
             record(ws, row)
         rows.append(row)

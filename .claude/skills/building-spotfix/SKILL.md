@@ -6,7 +6,7 @@ description: Find and fix badly modelled buildings in a finished eavesdrip run (
 # Building spot fixes for eavesdrip
 
 The scripts score every building against the LiDAR, flag the bad ones, rebuild them with
-one of three rule-based fixes and keep a fix only when the measurements say it is better.
+one of four rule-based fixes and keep a fix only when the measurements say it is better.
 No agent or API is involved. On Cambridge the rules matched the paid agents' decisions on
 90% of 662 buildings, and gave the same roof error where both rebuilt a roof
 (`city/spotfix_review.py` shows the comparison).
@@ -30,7 +30,7 @@ For a whole city, `python city/spotfix_city.py` runs these steps for every owner
 
 | Step | What it does |
 |---|---|
-| `triage.py` | Scores every building: model roof against LiDAR class 6 on 0.5 m cells. Writes `scores.csv` and `candidates.csv`, worst first. `queue` is `auto` (clean split), `rule` (rule_policy decides) or `none` (recorded only: sloped roofs, footprints outside the LiDAR, demolished buildings). |
+| `triage.py` | Scores every building: model roof against LiDAR class 6 on 0.5 m cells. Writes `scores.csv` and `candidates.csv`, worst first. `queue` is `auto` (clean split), `rule` (rule_policy decides) or `none` (recorded only: missed roofprints with a sloped top, footprints outside the LiDAR, demolished buildings). |
 | `auto_split.py` | Splits merged row houses when each MassGIS roofprint sits mostly in its own parcel. Splits it cannot finish go to `rule_policy.py`. |
 | `rule_policy.py` | Rebuilds and judges every `rule` candidate (table below). Writes `ledger.csv`, `rule_ledger.csv` with the measurements, and `qa_missed.geojson`. |
 | `report.py` | Writes `REPORT.md` and `out\` (fixed OBJ meshes, outlines). |
@@ -42,10 +42,14 @@ For a whole city, `python city/spotfix_city.py` runs these steps for every owner
 |---|---|---|
 | Merged buildings | `fix_split.py` at roofprint lines, all plan area kept | manifold, at least 2 pieces, each at least 15 m², roof MAE and p90 not worse |
 | Bad or tall roof | `fix_tiers.py`, flat tiers from the LiDAR; it refuses sloped roofs and footprints past the LiDAR | MAE falls by 20% and 0.25 m, p90 not worse, under 25% vegetation |
+| Sloped roof, MAE 0.5 m or more | `fix_slopes.py`, one fitted roof per wing (shed, gable, hip, mansard, gambrel) | same as bad roofs: MAE falls by 20% and 0.25 m, p90 not worse, under 25% vegetation |
 | Missed roofprint | `fix_tiers.py --flat` and tiers on the DSM, the better one | at least 70% stands 2.5 m above ground in the LiDAR, under 20% vegetation, fit MAE at most 1 m, at least 15 m² |
 
 Vegetation is NDVI > 0.2 from the near-infrared band of the 4-band 2025 orthos. Sloped roofs
-(gable, hip, mansard) are never rebuilt as tiers; they need a better roof fit upstream.
+(gable, hip, mansard) are never rebuilt as tiers; `fix_slopes.py` fits them. It does not model dormers or
+chimneys, and it is a fallback: where Roofer's roof was accepted it is usually the better one. Missed
+roofprints with a sloped top are left to a person, because more than half of tree crowns fit a sloped roof
+within 1 m.
 
 ## Checking by hand
 
@@ -58,6 +62,7 @@ one:
    error. Red = eavesdrip plans, yellow dashed = MassGIS roofprints, cyan = parcels; in the
    error panels blue is too low and red too high.
 2. Build a fix if the photo shows a building: `fix_tiers.py W KEY --flat` (or without `--flat`),
+   `fix_slopes.py W KEY` for a sloped roof,
    or `fix_split.py W KEY [--by parcels]` for a merged one. `look.py W KEY --fix NAME` shows the result.
 3. Record it: `decide.py W KEY FIX accept|reject --by <your name> --evidence "what the photo shows"
    --reason "..."`. `decide.py` refuses an accept that is not manifold or makes MAE worse. The rules
