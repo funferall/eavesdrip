@@ -6,7 +6,7 @@ Writes WORKSPACE/scores.csv (every building), WORKSPACE/candidates.csv (flagged
 buildings and missed roofprints, worst first) and prints the top of the list.
 Error = model top vs LiDAR class 6 top on 0.5 m cells inside the plan.
 Column `queue`: rule = rebuilt and judged by rule_policy.py, auto = clean split (auto_split.py),
-none = recorded only (sloped roof needing a roof fit, outside the data, demolished...).
+none = recorded only (missed roofprint with a sloped top, outside the data, demolished...).
 Only buildings mostly inside the town (its parcels) are flagged.
 """
 
@@ -17,6 +17,10 @@ import numpy as np
 import shapely as sh
 
 from common import base, roof_shape, score, ws_path
+
+# A fitted sloped roof can beat a merely mediocre one, so sloped roofs are tried from here
+# (flat tiers from 1 m). rule_policy.py still wants a clear gain before it keeps one.
+SLOPED_MAE = 0.5
 
 
 def main():
@@ -73,7 +77,7 @@ def main():
                     fix = "none(outside lidar)"
                 elif shape["sloped_frac"] > 0.35:
                     issues.append("sloped")
-                    fix = "none(sloped: needs roof fit)"
+                    fix, queue = "slopes", "rule"
                 else:
                     fix, queue = "tiers", "rule"
             if len(inside) >= 2 and len(big) >= 2:
@@ -85,6 +89,9 @@ def main():
                     fix, queue = "auto_split", "auto"
                 elif not fix:
                     fix, queue = "split", "rule"
+            if not fix and mae >= SLOPED_MAE and shape["sloped_frac"] > 0.35 and shape["grid_cover"] >= 0.95:
+                issues.append("sloped_roof")
+                fix, queue = "slopes", "rule"
             if outside > max(25.0, 0.15 * p.area) and hits:
                 issues.append("outside_roofprints")
             if p.area < 40 and not hits:
@@ -122,7 +129,7 @@ def main():
         else:
             why = "missed_tall_not_class6" if six < 0.3 else "missed_with_class6"
             if shape["sloped_frac"] > 0.35:
-                fix = "none(sloped: needs roof fit)"
+                fix = "none(sloped: check by hand)"  # tree crowns fit sloped roofs well
                 why += "|sloped"
             else:
                 fix, queue = "extrude", "rule"
